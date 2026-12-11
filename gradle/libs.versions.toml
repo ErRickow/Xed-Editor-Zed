@@ -77,6 +77,7 @@ semver = "3.1.0"
 leakcanary = "2.14"
 motionCompose = "2.0.1"
 coreSplashscreen = "1.2.0"
+jsch = "2.28.9"
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
@@ -139,6 +140,7 @@ ktor-server-netty = { module = "io.ktor:ktor-server-netty", version.ref = "ktorS
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 commons-net = { module = "commons-net:commons-net", version.ref = "commonsNet" }
 nanohttpd = { module = "org.nanohttpd:nanohttpd", version.ref = "nanohttpd" }
+jsch = { module = "com.github.mwiede:jsch", version.ref = "jsch" }
 
 # Images
 glide = { module = "com.github.bumptech.glide:glide", version.ref = "glide" }

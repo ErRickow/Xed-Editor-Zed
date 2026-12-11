@@ -25,9 +25,12 @@ import com.rk.commands.editor.UndoCommand
 import com.rk.commands.editor.UpperCaseCommand
 import com.rk.commands.global.BrowseProjectCommand
 import com.rk.commands.global.CloseActiveTabCommand
+import com.rk.commands.global.CloseAllTabsCommand
+import com.rk.commands.global.CloseOtherTabsCommand
 import com.rk.commands.global.CommandPaletteCommand
-import com.rk.commands.global.DocumentationCommand
 import com.rk.commands.global.NewFileCommand
+import com.rk.commands.global.RemoteSshCommand
+import com.rk.commands.global.ReopenClosedTabCommand
 import com.rk.commands.global.SaveAllCommand
 import com.rk.commands.global.SearchCodeCommand
 import com.rk.commands.global.SearchFileFolderCommand
@@ -41,6 +44,8 @@ import com.rk.commands.lsp.RenameSymbolCommand
 import com.rk.extension.api.DisposableManager
 import com.rk.extension.api.Disposer
 import com.rk.extension.api.XedExtensionPoint
+import com.rk.lsp.GoToSymbolCommand
+import com.rk.lsp.ShowDiagnosticsCommand
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,9 +55,12 @@ object CommandProvider {
     private val _commandList = MutableStateFlow<List<Command>>(emptyList())
     val commandList: StateFlow<List<Command>> = _commandList.asStateFlow()
 
-    lateinit var DocumentationCommand: DocumentationCommand
     lateinit var BrowseProjectCommand: BrowseProjectCommand
     lateinit var CloseActiveTabCommand: CloseActiveTabCommand
+    lateinit var ReopenClosedTabCommand: ReopenClosedTabCommand
+    lateinit var CloseOtherTabsCommand: CloseOtherTabsCommand
+    lateinit var CloseAllTabsCommand: CloseAllTabsCommand
+    lateinit var RemoteSshCommand: RemoteSshCommand
     lateinit var SettingsCommand: SettingsCommand
     lateinit var NewFileCommand: NewFileCommand
     lateinit var CommandPaletteCommand: CommandPaletteCommand
@@ -84,6 +92,8 @@ object CommandProvider {
     lateinit var EmulateKeyCommand: EmulateKeyCommand
     lateinit var GoToDefinitionCommand: GoToDefinitionCommand
     lateinit var GoToReferencesCommand: GoToReferencesCommand
+    lateinit var GoToSymbolCommand: GoToSymbolCommand
+    lateinit var ShowDiagnosticsCommand: ShowDiagnosticsCommand
     lateinit var RenameSymbolCommand: RenameSymbolCommand
     lateinit var FormatDocumentCommand: FormatDocumentCommand
     lateinit var FormatDocumentLspCommand: FormatDocumentLspCommand
@@ -91,9 +101,12 @@ object CommandProvider {
 
     fun buildCommands() =
         synchronized(this) {
-            registerBuiltin(DocumentationCommand()) { DocumentationCommand = it }
             registerBuiltin(BrowseProjectCommand()) { BrowseProjectCommand = it }
             registerBuiltin(CloseActiveTabCommand()) { CloseActiveTabCommand = it }
+            registerBuiltin(ReopenClosedTabCommand()) { ReopenClosedTabCommand = it }
+            registerBuiltin(CloseOtherTabsCommand()) { CloseOtherTabsCommand = it }
+            registerBuiltin(CloseAllTabsCommand()) { CloseAllTabsCommand = it }
+            registerBuiltin(RemoteSshCommand()) { RemoteSshCommand = it }
             registerBuiltin(SettingsCommand()) { SettingsCommand = it }
             registerBuiltin(NewFileCommand()) { NewFileCommand = it }
             registerBuiltin(CommandPaletteCommand()) { CommandPaletteCommand = it }
@@ -125,6 +138,8 @@ object CommandProvider {
             registerBuiltin(EmulateKeyCommand()) { EmulateKeyCommand = it }
             registerBuiltin(GoToDefinitionCommand()) { GoToDefinitionCommand = it }
             registerBuiltin(GoToReferencesCommand()) { GoToReferencesCommand = it }
+            registerBuiltin(GoToSymbolCommand()) { GoToSymbolCommand = it }
+            registerBuiltin(ShowDiagnosticsCommand()) { ShowDiagnosticsCommand = it }
             registerBuiltin(RenameSymbolCommand()) { RenameSymbolCommand = it }
             registerBuiltin(FormatDocumentCommand()) { FormatDocumentCommand = it }
             registerBuiltin(FormatDocumentLspCommand()) { FormatDocumentLspCommand = it }

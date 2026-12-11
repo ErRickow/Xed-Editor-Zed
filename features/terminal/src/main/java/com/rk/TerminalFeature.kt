@@ -136,6 +136,15 @@ class TerminalFeature : Feature {
             ubuntuProcess(excludeMounts, workingDir = workingDir, command = command)
         }
 
+        com.rk.remote.SshTerminalLauncher.handler = { activity, hostId, remotePath ->
+            val intent =
+                Intent(activity, Terminal::class.java).apply {
+                    putExtra("ssh_host_id", hostId)
+                    putExtra("ssh_remote_path", remotePath)
+                }
+            activity.startActivity(intent)
+        }
+
         // Register global command
         CommandProvider.registerCommand(TerminalCommand)
 
@@ -154,6 +163,7 @@ class TerminalFeature : Feature {
         routes.clear()
 
         TerminalLauncher.handler = null
+        com.rk.remote.SshTerminalLauncher.handler = null
         SandboxedProcessRegistry.provider = null
         CommandProvider.unregisterCommand(TerminalCommand)
         ToolbarConfiguration.removeGlobalToolbarCommand(TerminalCommand)
@@ -170,12 +180,18 @@ object TerminalAction : FileAction() {
         val ctx = context.context
 
         val intent = Intent(ctx, Terminal::class.java)
-        intent.putExtra("cwd", file.getAbsolutePath())
+        if (file is com.rk.file.SshFileObject) {
+            intent.putExtra("ssh_host_id", file.hostId)
+            intent.putExtra("ssh_remote_path", file.remotePath)
+        } else {
+            intent.putExtra("cwd", file.getAbsolutePath())
+        }
         ctx.startActivity(intent)
     }
 
     override suspend fun isSupported(file: FileObject, root: FileObject?): Boolean {
-        return file is FileWrapper && FeatureRegistry.isEnabled("feature_terminal")
+        return (file is FileWrapper || file is com.rk.file.SshFileObject) &&
+            FeatureRegistry.isEnabled("feature_terminal")
     }
 
     override val type = FileActionType(file = false, folder = true, rootFolder = true)

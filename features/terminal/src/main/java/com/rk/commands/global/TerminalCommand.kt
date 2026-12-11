@@ -2,11 +2,13 @@ package com.rk.commands.global
 
 import android.content.Intent
 import android.view.KeyEvent
+import com.rk.activities.main.MainActivity
 import com.rk.activities.terminal.Terminal
 import com.rk.commands.ActionContext
 import com.rk.commands.GlobalCommand
 import com.rk.commands.KeyCombination
 import com.rk.feature.FeatureRegistry
+import com.rk.file.SshFileObject
 import com.rk.icons.Icon
 import com.rk.resources.drawables
 import com.rk.resources.getString
@@ -20,6 +22,11 @@ object TerminalCommand : GlobalCommand() {
     override fun execute(context: ActionContext) {
         val activity = context.currentActivity
         val intent = Intent(activity, Terminal::class.java)
+        val projectRoot = MainActivity.instance?.viewModel?.currentProjectRoot
+        if (projectRoot is SshFileObject) {
+            intent.putExtra("ssh_host_id", projectRoot.hostId)
+            intent.putExtra("ssh_remote_path", projectRoot.remotePath)
+        }
         activity.startActivity(intent)
     }
 

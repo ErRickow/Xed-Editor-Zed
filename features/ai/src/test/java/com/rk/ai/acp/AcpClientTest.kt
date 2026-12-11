@@ -298,9 +298,7 @@ class AcpClientTest {
             if (msg["error"] != null) {
                 errorResponse.complete(msg)
             } else if (msg.str("method") == "initialize") {
-                t.pushServerLine(
-                    AcpProtocol.buildRequest(99, "terminal/create", buildJsonObject { put("command", "ls") })
-                )
+                t.pushServerLine(AcpProtocol.buildRequest(99, "unknown/method", buildJsonObject { put("foo", "bar") }))
                 t.pushServerLine(
                     AcpProtocol.buildResultResponse(msg["id"]!!, buildJsonObject { put("protocolVersion", 1) })
                 )
@@ -321,9 +319,258 @@ class AcpClientTest {
         AcpClient(transport, handler, this).use { client ->
             val init = client.initialize()
             assertEquals(1, init.protocolVersion)
+            val initMsg = transport.sentMessages.first { it.str("method") == "initialize" }
+            val caps = initMsg["params"]!!.jsonObject["clientCapabilities"]!!.jsonObject
+            assertEquals(true, (caps["terminal"] as JsonPrimitive).content.toBoolean())
             val errObj = errorResponse.await()["error"]!!.jsonObject
             assertEquals(-32601, errObj.int("code"))
             assertNull(errObj["data"])
         }
     }
+
+    @Test
+    fun `handles terminal lifecycle requests, session modes and models, session load, and slash commands`() =
+        runBlocking {
+            val updates = mutableListOf<AcpSessionUpdate>()
+            var lastCreatedCmd: String? = null
+            var killedId: String? = null
+            var releasedId: String? = null
+            var lastModeSet: String? = null
+            var lastModelSet: String? = null
+            val terminalFlowDone = CompletableDeferred<Unit>()
+
+            lateinit var transport: FakeAcpTransport
+            transport = FakeAcpTransport { t, msg ->
+                val id = msg["id"]
+                val method = msg.str("method")
+                when (method) {
+                    "initialize" -> {
+                        t.pushServerLine(
+                            AcpProtocol.buildResultResponse(
+                                id!!,
+                                buildJsonObject { put("protocolVersion", 1) },
+                            )
+                        )
+                    }
+
+                    "session/load" -> {
+                        t.pushServerLine(
+                            AcpProtocol.buildResultResponse(
+                                id!!,
+                                buildJsonObject {
+                                    put("sessionId", "sess-loaded")
+                                    putJsonObject("modes") {
+                                        put("currentModeId", "ask")
+                                        put(
+                                            "availableModes",
+                                            buildJsonArray {
+                                                add(
+                                                    buildJsonObject {
+                                                        put("id", "ask")
+                                                        put("name", "Ask")
+                                                    }
+                                                )
+                                                add(
+                                                    buildJsonObject {
+                                                        put("id", "code")
+                                                        put("name", "Code")
+                                                    }
+                                                )
+                                            },
+                                        )
+                                    }
+                                    putJsonObject("models") {
+                                        put("currentModelId", "sonnet")
+                                        put(
+                                            "availableModels",
+                                            buildJsonArray {
+                                                add(
+                                                    buildJsonObject {
+                                                        put("modelId", "sonnet")
+                                                        put("name", "Claude Sonnet")
+                                                    }
+                                                )
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        )
+                    }
+
+                    "session/set_mode" -> {
+                        lastModeSet = msg["params"]!!.jsonObject.str("modeId")
+                        t.pushServerLine(AcpProtocol.buildResultResponse(id!!, JsonObject(emptyMap())))
+                    }
+
+                    "session/set_model" -> {
+                        lastModelSet = msg["params"]!!.jsonObject.str("modelId")
+                        t.pushServerLine(AcpProtocol.buildResultResponse(id!!, JsonObject(emptyMap())))
+                    }
+
+                    "session/prompt" -> {
+                        t.pushServerLine(
+                            AcpProtocol.buildNotification(
+                                "session/update",
+                                buildJsonObject {
+                                    put("sessionId", "sess-loaded")
+                                    putJsonObject("update") {
+                                        put("sessionUpdate", "available_commands_update")
+                                        put(
+                                            "availableCommands",
+                                            buildJsonArray {
+                                                add(
+                                                    buildJsonObject {
+                                                        put("name", "review")
+                                                        put("description", "Review changes")
+                                                    }
+                                                )
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        )
+                        t.pushServerLine(
+                            AcpProtocol.buildNotification(
+                                "session/update",
+                                buildJsonObject {
+                                    put("sessionId", "sess-loaded")
+                                    putJsonObject("update") {
+                                        put("sessionUpdate", "current_mode_update")
+                                        put("currentModeId", "code")
+                                    }
+                                },
+                            )
+                        )
+                        t.pushServerLine(
+                            AcpProtocol.buildRequest(
+                                201,
+                                "terminal/create",
+                                buildJsonObject {
+                                    put("sessionId", "sess-loaded")
+                                    put("command", "pytest")
+                                    put("args", buildJsonArray { add(JsonPrimitive("-q")) })
+                                },
+                            )
+                        )
+                    }
+
+                    else -> {
+                        val replyId = (msg["id"] as? JsonPrimitive)?.content
+                        when (replyId) {
+                            "201" -> {
+                                val termId = msg["result"]!!.jsonObject.str("terminalId")!!
+                                assertEquals("term-1", termId)
+                                t.pushServerLine(
+                                    AcpProtocol.buildRequest(
+                                        202,
+                                        "terminal/output",
+                                        buildJsonObject { put("terminalId", termId) },
+                                    )
+                                )
+                            }
+                            "202" -> {
+                                assertEquals("all passed", msg["result"]!!.jsonObject.str("output"))
+                                t.pushServerLine(
+                                    AcpProtocol.buildRequest(
+                                        203,
+                                        "terminal/wait_for_exit",
+                                        buildJsonObject { put("terminalId", "term-1") },
+                                    )
+                                )
+                            }
+                            "203" -> {
+                                assertEquals(0, msg["result"]!!.jsonObject.int("exitCode"))
+                                t.pushServerLine(
+                                    AcpProtocol.buildRequest(
+                                        204,
+                                        "terminal/kill",
+                                        buildJsonObject { put("terminalId", "term-1") },
+                                    )
+                                )
+                            }
+                            "204" -> {
+                                t.pushServerLine(
+                                    AcpProtocol.buildRequest(
+                                        205,
+                                        "terminal/release",
+                                        buildJsonObject { put("terminalId", "term-1") },
+                                    )
+                                )
+                            }
+                            "205" -> {
+                                terminalFlowDone.complete(Unit)
+                                val promptId = t.sentMessages.first { it.str("method") == "session/prompt" }["id"]!!
+                                t.pushServerLine(
+                                    AcpProtocol.buildResultResponse(
+                                        promptId,
+                                        buildJsonObject { put("stopReason", "end_turn") },
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val handler =
+                object : AcpClientHandler {
+                    override suspend fun onSessionUpdate(update: AcpSessionUpdate) {
+                        synchronized(updates) { updates.add(update) }
+                    }
+
+                    override suspend fun onRequestPermission(request: AcpPermissionRequest): String? = null
+
+                    override suspend fun onReadTextFile(path: String, line: Int?, limit: Int?): String = ""
+
+                    override suspend fun onWriteTextFile(path: String, content: String) = Unit
+
+                    override suspend fun onTerminalCreate(request: AcpTerminalCreateRequest): String {
+                        lastCreatedCmd = "${request.command} ${request.args.joinToString(" ")}"
+                        return "term-1"
+                    }
+
+                    override suspend fun onTerminalOutput(terminalId: String): AcpTerminalOutputResult =
+                        AcpTerminalOutputResult(output = "all passed", truncated = false, exitCode = 0)
+
+                    override suspend fun onTerminalWaitForExit(terminalId: String): AcpTerminalWaitResult =
+                        AcpTerminalWaitResult(exitCode = 0)
+
+                    override suspend fun onTerminalKill(terminalId: String) {
+                        killedId = terminalId
+                    }
+
+                    override suspend fun onTerminalRelease(terminalId: String) {
+                        releasedId = terminalId
+                    }
+                }
+
+            AcpClient(transport, handler, this).use { client ->
+                client.initialize()
+                val info = client.loadSession("sess-loaded", "/srv/project")
+                assertEquals("sess-loaded", info.sessionId)
+                assertEquals(2, info.modes.size)
+                assertEquals("ask", info.currentModeId)
+                assertEquals("sonnet", info.currentModelId)
+
+                client.setMode("sess-loaded", "code")
+                client.setModel("sess-loaded", "sonnet")
+                val result = client.prompt("sess-loaded", "run tests")
+                terminalFlowDone.await()
+                assertEquals("end_turn", result.stopReason)
+            }
+
+            assertEquals("pytest -q", lastCreatedCmd)
+            assertEquals("term-1", killedId)
+            assertEquals("term-1", releasedId)
+            assertEquals("code", lastModeSet)
+            assertEquals("sonnet", lastModelSet)
+            assertTrue(
+                updates.any {
+                    it is AcpSessionUpdate.AvailableCommandsUpdate && it.commands.firstOrNull()?.name == "review"
+                }
+            )
+            assertTrue(updates.any { it is AcpSessionUpdate.CurrentModeUpdate && it.currentModeId == "code" })
+        }
 }

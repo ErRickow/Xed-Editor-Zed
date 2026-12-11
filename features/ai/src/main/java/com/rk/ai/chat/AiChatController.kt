@@ -6,18 +6,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.rk.activities.main.MainActivity
 import com.rk.ai.acp.AcpClient
 import com.rk.ai.acp.AcpClientHandler
+import com.rk.ai.acp.AcpDiffItem
 import com.rk.ai.acp.AcpException
+import com.rk.ai.acp.AcpModeOption
+import com.rk.ai.acp.AcpModelOption
 import com.rk.ai.acp.AcpPermissionRequest
 import com.rk.ai.acp.AcpProtocol
 import com.rk.ai.acp.AcpRegistry
 import com.rk.ai.acp.AcpSessionUpdate
+import com.rk.ai.acp.AcpSlashCommand
+import com.rk.ai.acp.AcpTerminalCreateRequest
+import com.rk.ai.acp.AcpTerminalManager
+import com.rk.ai.acp.AcpTerminalOutputResult
+import com.rk.ai.acp.AcpTerminalWaitResult
 import com.rk.ai.model.AiChatMessage
 import com.rk.ai.model.AiChatRole
 import com.rk.ai.model.AiTodo
 import com.rk.ai.model.AiToolCall
 import com.rk.ai.model.AiTurn
+import com.rk.ai.model.EditReviewStatus
 import com.rk.ai.model.PendingApproval
 import com.rk.ai.model.PendingQuestion
 import com.rk.ai.model.TodoStatus
@@ -31,9 +41,14 @@ import com.rk.ai.tools.AiToolRegistry
 import com.rk.ai.tools.AiToolSession
 import com.rk.ai.tools.AiWorkspace
 import com.rk.ai.tools.toDescriptor
+import com.rk.file.SshFileObject
+import com.rk.remote.SshRegistry
+import com.rk.remote.SshSessionManager
+import com.rk.remote.SshShellUtils
 import com.rk.resources.getFilledString
 import com.rk.resources.getString
 import com.rk.resources.strings
+import com.rk.utils.toast
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -51,6 +66,12 @@ import kotlinx.serialization.json.jsonObject
 
 /** Owns one chat tab's transcript, agent loop and persisted state. */
 class AiChatController {
+    private data class AcpEditSnapshot(
+        val path: String,
+        val remoteHostId: String?,
+        val previousContent: String?,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val history = mutableListOf<AiTurn>()
 
@@ -60,10 +81,15 @@ class AiChatController {
     private var questionDeferred: CompletableDeferred<String>? = null
 
     private var acpClient: AcpClient? = null
+    private var acpTerminalManager: AcpTerminalManager? = null
     private var acpSessionId: String? = null
     private var acpConnectedAgentId: String? = null
+    private var acpConnectedHostId: String? = null
     private var acpConnectedCwd: String? = null
+    private var lastAcpSessionKey: Triple<String, String?, String>? = null
+    private var lastAcpSessionId: String? = null
     private val acpToolMessages = mutableMapOf<String, Long>()
+    private val acpEditSnapshots = mutableMapOf<Long, AcpEditSnapshot>()
 
     private val approvedPaths = mutableSetOf<String>()
 
@@ -84,6 +110,24 @@ class AiChatController {
         private set
 
     var acpStatus by mutableStateOf("Idle")
+        private set
+
+    var acpAvailableModes by mutableStateOf<List<AcpModeOption>>(emptyList())
+        private set
+
+    var acpCurrentModeId by mutableStateOf<String?>(null)
+        private set
+
+    var acpAvailableModels by mutableStateOf<List<AcpModelOption>>(emptyList())
+        private set
+
+    var acpCurrentModelId by mutableStateOf<String?>(null)
+        private set
+
+    var acpAvailableCommands by mutableStateOf<List<AcpSlashCommand>>(emptyList())
+        private set
+
+    var acpRemoteHostLabel by mutableStateOf<String?>(null)
         private set
 
     var pendingApproval by mutableStateOf<PendingApproval?>(null)
@@ -133,13 +177,26 @@ class AiChatController {
         AiSettings.agentBackend = AiSettings.BACKEND_ACP
     }
 
-    fun disconnectAcp() {
+    fun disconnectAcp(clearResumeSession: Boolean = true) {
+        runCatching { acpTerminalManager?.close() }
+        acpTerminalManager = null
         runCatching { acpClient?.close() }
         acpClient = null
         acpSessionId = null
         acpConnectedAgentId = null
+        acpConnectedHostId = null
         acpConnectedCwd = null
+        if (clearResumeSession) {
+            lastAcpSessionKey = null
+            lastAcpSessionId = null
+        }
         acpToolMessages.clear()
+        acpAvailableModes = emptyList()
+        acpCurrentModeId = null
+        acpAvailableModels = emptyList()
+        acpCurrentModelId = null
+        acpAvailableCommands = emptyList()
+        acpRemoteHostLabel = null
         acpStatus = "Idle"
     }
 
@@ -719,6 +776,71 @@ class AiChatController {
         }
     }
 
+    fun selectAcpMode(modeId: String) {
+        val client = acpClient ?: return
+        val sessionId = acpSessionId ?: return
+        scope.launch {
+            runCatching { client.setMode(sessionId, modeId) }
+                .onSuccess { acpCurrentModeId = modeId }
+                .onFailure { toast(it.message) }
+        }
+    }
+
+    fun selectAcpModel(modelId: String) {
+        val client = acpClient ?: return
+        val sessionId = acpSessionId ?: return
+        scope.launch {
+            runCatching { client.setModel(sessionId, modelId) }
+                .onSuccess { acpCurrentModelId = modelId }
+                .onFailure { toast(it.message) }
+        }
+    }
+
+    fun acceptAcpEdit(messageId: Long) {
+        acpEditSnapshots.remove(messageId)
+        val index = messages.indexOfFirst { it.id == messageId }
+        if (index >= 0) {
+            messages[index] = messages[index].copy(editReviewStatus = EditReviewStatus.Accepted)
+            markChanged()
+        }
+    }
+
+    fun revertAcpEdit(messageId: Long) {
+        val snapshot = acpEditSnapshots.remove(messageId) ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val hostId = snapshot.remoteHostId
+                if (hostId != null) {
+                    val remoteFile = SshFileObject(hostId, snapshot.path, isDir = false)
+                    if (snapshot.previousContent != null) {
+                        remoteFile.writeText(snapshot.previousContent)
+                    } else {
+                        remoteFile.delete()
+                    }
+                } else {
+                    val localFile = File(snapshot.path)
+                    if (snapshot.previousContent != null) {
+                        localFile.parentFile?.mkdirs()
+                        localFile.writeText(snapshot.previousContent)
+                    } else {
+                        localFile.delete()
+                    }
+                }
+            }
+                .onSuccess {
+                    withContext(Dispatchers.Main.immediate) {
+                        val index = messages.indexOfFirst { it.id == messageId }
+                        if (index >= 0) {
+                            messages[index] = messages[index].copy(editReviewStatus = EditReviewStatus.Reverted)
+                            markChanged()
+                        }
+                        refreshOpenEditorTab(snapshot.remoteHostId, snapshot.path)
+                    }
+                }
+                .onFailure { toast(it.message) }
+        }
+    }
+
     private fun sendAcp(text: String) {
         messages.add(AiChatMessage(id = nextId++, role = AiChatRole.User, text = text))
         if (draftState.isNotEmpty()) draftState = ""
@@ -752,21 +874,51 @@ class AiChatController {
                     AcpRegistry.find(activeAcpAgentId)
                         ?: AcpRegistry.allAgents().firstOrNull()
                         ?: throw AcpException("No ACP agent configured.")
-                val cwd = AiWorkspace.nativeRootPath() ?: if (config.runInUbuntu) "/home" else "/"
+
+                val effectiveHostId =
+                    when (config.remoteHostId) {
+                        "local" -> null
+                        null,
+                        "" -> AiWorkspace.sshRoot()?.hostId
+                        else -> config.remoteHostId
+                    }
+
+                val cwd =
+                    if (effectiveHostId != null) {
+                        val rawCwd =
+                            AiWorkspace.sshRoot()?.takeIf { it.hostId == effectiveHostId }?.remotePath
+                                ?: SshRegistry.find(effectiveHostId)?.defaultPath?.ifBlank { "~" }
+                                ?: "~"
+                        SshSessionManager.resolveRemotePath(effectiveHostId, rawCwd)
+                    } else {
+                        AiWorkspace.nativeRootPath() ?: if (config.runInUbuntu) "/home" else "/"
+                    }
+
+                val sessionKey = Triple(config.id, effectiveHostId, cwd)
 
                 val client =
                     if (
                         acpClient?.isConnected == true &&
                             acpConnectedAgentId == config.id &&
+                            acpConnectedHostId == effectiveHostId &&
                             acpConnectedCwd == cwd &&
                             acpSessionId != null
                     ) {
                         acpStatus = "Connected"
                         acpClient!!
                     } else {
-                        disconnectAcp()
+                        val resumableId = if (lastAcpSessionKey == sessionKey) lastAcpSessionId else null
+                        disconnectAcp(clearResumeSession = false)
                         acpStatus = "Connecting..."
-                        val transport = AcpRegistry.launchTransport(config, cwd)
+                        val terminalManager =
+                            AcpTerminalManager(
+                                defaultCwd = cwd,
+                                runInUbuntu = config.runInUbuntu,
+                                remoteHostId = effectiveHostId,
+                            )
+                        acpTerminalManager = terminalManager
+
+                        val transport = AcpRegistry.launchTransport(config, cwd, remoteHostId = effectiveHostId)
                         val handler =
                             object : AcpClientHandler {
                                 override suspend fun onSessionUpdate(update: AcpSessionUpdate) {
@@ -790,14 +942,49 @@ class AiChatController {
                                 override suspend fun onWriteTextFile(path: String, content: String) {
                                     writeAcpTextFile(path, content)
                                 }
+
+                                override suspend fun onTerminalCreate(request: AcpTerminalCreateRequest): String {
+                                    return terminalManager.create(request)
+                                }
+
+                                override suspend fun onTerminalOutput(terminalId: String): AcpTerminalOutputResult {
+                                    return terminalManager.output(terminalId)
+                                }
+
+                                override suspend fun onTerminalWaitForExit(terminalId: String): AcpTerminalWaitResult {
+                                    return terminalManager.waitForExit(terminalId)
+                                }
+
+                                override suspend fun onTerminalKill(terminalId: String) {
+                                    terminalManager.kill(terminalId)
+                                }
+
+                                override suspend fun onTerminalRelease(terminalId: String) {
+                                    terminalManager.release(terminalId)
+                                }
                             }
                         val newClient = AcpClient(transport, handler, scope)
                         acpClient = newClient
                         acpConnectedAgentId = config.id
+                        acpConnectedHostId = effectiveHostId
                         acpConnectedCwd = cwd
+                        acpRemoteHostLabel = effectiveHostId?.let { SshRegistry.find(it)?.displayLabel() ?: it }
                         newClient.initialize()
-                        val newSessionId = newClient.newSession(cwd)
-                        acpSessionId = newSessionId
+
+                        val sessionInfo =
+                            (if (resumableId != null) {
+                                runCatching { newClient.loadSession(resumableId, cwd) }.getOrNull()
+                            } else {
+                                null
+                            }) ?: newClient.newSessionInfo(cwd)
+
+                        acpSessionId = sessionInfo.sessionId
+                        lastAcpSessionKey = sessionKey
+                        lastAcpSessionId = sessionInfo.sessionId
+                        acpAvailableModes = sessionInfo.modes
+                        acpCurrentModeId = sessionInfo.currentModeId
+                        acpAvailableModels = sessionInfo.models
+                        acpCurrentModelId = sessionInfo.currentModelId
                         acpStatus = "Connected"
                         newClient
                     }
@@ -818,7 +1005,7 @@ class AiChatController {
                     reportError(message)
                 }
                 if (acpClient?.isConnected != true) {
-                    disconnectAcp()
+                    disconnectAcp(clearResumeSession = false)
                 }
             } finally {
                 settleAssistantBubble()
@@ -895,6 +1082,14 @@ class AiChatController {
                 todos = update.entries.map { AiTodo(it.content, TodoStatus.from(it.status)) }
                 markChanged()
             }
+
+            is AcpSessionUpdate.AvailableCommandsUpdate -> {
+                acpAvailableCommands = update.commands
+            }
+
+            is AcpSessionUpdate.CurrentModeUpdate -> {
+                acpCurrentModeId = update.currentModeId
+            }
         }
     }
 
@@ -930,14 +1125,38 @@ class AiChatController {
         return if (allowed) allowOption?.optionId else rejectOption?.optionId
     }
 
+    private fun resolveRemoteAcpPath(rawPath: String): String {
+        val cleaned = rawPath.trim().replace('\\', '/')
+        if (cleaned.startsWith("/")) {
+            return SshShellUtils.normalizeRemotePath(cleaned)
+        }
+        val base = acpConnectedCwd?.trimEnd('/') ?: "/"
+        val combined = "$base/${cleaned.trimStart('/')}"
+        val parts = mutableListOf<String>()
+        combined.split('/').forEach { segment ->
+            when {
+                segment.isEmpty() || segment == "." -> Unit
+                segment == ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                else -> parts.add(segment)
+            }
+        }
+        return "/" + parts.joinToString("/")
+    }
+
     private suspend fun readAcpTextFile(path: String, line: Int?, limit: Int?): String =
         withContext(Dispatchers.IO) {
-            val localFile = File(path)
+            val hostId = acpConnectedHostId
             val raw =
-                if (localFile.isAbsolute && localFile.isFile) {
-                    localFile.readText()
+                if (hostId != null) {
+                    val remotePath = resolveRemoteAcpPath(path)
+                    SshFileObject(hostId, remotePath, isDir = false).readText()
                 } else {
-                    AiWorkspace.resolve(path).readText()
+                    val localFile = File(path)
+                    if (localFile.isAbsolute && localFile.isFile) {
+                        localFile.readText()
+                    } else {
+                        AiWorkspace.resolve(path).readText()
+                    }
                 }
             AcpProtocol.sliceLines(raw, line, limit)
         }
@@ -946,13 +1165,82 @@ class AiChatController {
         if (AiSettings.currentPermissionMode() == PermissionMode.PLAN) {
             throw AcpException("File writes are disabled in Plan mode.")
         }
+        val hostId = acpConnectedHostId
+        var resolvedTargetPath = path
+        var previousContent: String? = null
+
         withContext(Dispatchers.IO) {
-            val localFile = File(path)
-            if (localFile.isAbsolute) {
-                localFile.parentFile?.mkdirs()
-                localFile.writeText(content)
+            if (hostId != null) {
+                val remotePath = resolveRemoteAcpPath(path)
+                resolvedTargetPath = remotePath
+                val remoteFile = SshFileObject(hostId, remotePath, isDir = false)
+                previousContent = if (remoteFile.exists()) runCatching { remoteFile.readText() }.getOrNull() else null
+                remoteFile.getParentFile()?.takeIf { it.getAbsolutePath() != "ssh://$hostId/" }?.mkdirs()
+                remoteFile.writeText(content)
             } else {
-                AiWorkspace.resolveForWrite(path).writeText(content)
+                val localFile = File(path)
+                if (localFile.isAbsolute) {
+                    resolvedTargetPath = localFile.absolutePath
+                    previousContent = if (localFile.isFile) runCatching { localFile.readText() }.getOrNull() else null
+                    localFile.parentFile?.mkdirs()
+                    localFile.writeText(content)
+                } else {
+                    val targetObj =
+                        runCatching { AiWorkspace.resolve(path) }.getOrNull() ?: AiWorkspace.resolveForWrite(path)
+                    resolvedTargetPath = targetObj.getAbsolutePath()
+                    previousContent =
+                        if (runCatching { targetObj.exists() }.getOrDefault(false)) {
+                            runCatching { targetObj.readText() }.getOrNull()
+                        } else {
+                            null
+                        }
+                    targetObj.writeText(content)
+                }
+            }
+        }
+
+        val displayName = resolvedTargetPath.substringAfterLast('/')
+        val diffText =
+            AcpProtocol.formatSimpleDiff(
+                AcpDiffItem(
+                    path = resolvedTargetPath,
+                    oldText = previousContent,
+                    newText = content,
+                )
+            )
+        withContext(Dispatchers.Main.immediate) {
+            val msgId = nextId++
+            acpEditSnapshots[msgId] = AcpEditSnapshot(resolvedTargetPath, hostId, previousContent)
+            messages.add(
+                AiChatMessage(
+                    id = msgId,
+                    role = AiChatRole.Tool,
+                    toolName = "Edit $displayName",
+                    toolArgs = "{\"path\":\"${resolvedTargetPath.replace("\"", "\\\"")}\"}",
+                    toolStatus = ToolCallStatus.Success,
+                    diff = diffText,
+                    editPath = resolvedTargetPath,
+                    editReviewStatus = EditReviewStatus.Pending,
+                )
+            )
+            markChanged()
+            refreshOpenEditorTab(hostId, resolvedTargetPath)
+        }
+    }
+
+    private fun refreshOpenEditorTab(hostId: String?, resolvedPath: String) {
+        val tabs = MainActivity.instance?.viewModel?.editorTabs ?: return
+        tabs.forEach { tab ->
+            val tabFile = tab.file ?: return@forEach
+            val matches =
+                if (hostId != null) {
+                    val sshFile = tabFile as? SshFileObject
+                    sshFile?.hostId == hostId && sshFile.remotePath == resolvedPath
+                } else {
+                    tabFile.getAbsolutePath() == resolvedPath
+                }
+            if (matches) {
+                tab.refresh()
             }
         }
     }

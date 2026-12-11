@@ -43,6 +43,21 @@ suspend fun EditorManager.jumpToPosition(file: FileObject, projectRoot: FileObje
     )
 }
 
+private fun resolveLspTargetFile(sourceFile: FileObject?, rawUri: String): FileObject {
+    if (sourceFile is com.rk.file.SshFileObject) {
+        val parsedPath = runCatching { rawUri.toUri().path }.getOrNull() ?: rawUri.removePrefix("file://")
+        return com.rk.file.SshFileObject(
+            hostId = sourceFile.hostId,
+            remotePath = parsedPath,
+            isDir = false,
+            hostLabel = sourceFile.hostLabel,
+        )
+    }
+    val hostPath = terminalToHostFile(rawUri).path
+    val uri = hostPath.toUri()
+    return if (uri.scheme == null) File(hostPath).toFileWrapper() else uri.toFileObject(true)
+}
+
 fun goToDefinition(scope: CoroutineScope, context: Context, viewModel: MainViewModel, editorTab: EditorTab) {
     scope.launch(Dispatchers.Default) {
         runCatching {
@@ -62,13 +77,10 @@ fun goToDefinition(scope: CoroutineScope, context: Context, viewModel: MainViewM
                 val range =
                     if (eitherDefinitions.isLeft) eitherDefinitions.left[0].range
                     else eitherDefinitions.right[0].targetSelectionRange
-                var uriString =
+                val uriString =
                     if (eitherDefinitions.isLeft) eitherDefinitions.left[0].uri
                     else eitherDefinitions.right[0].targetUri
-                uriString = terminalToHostFile(uriString).path
-
-                val uri = uriString.toUri()
-                val targetFile = if (uri.scheme == null) File(uriString).toFileWrapper() else uri.toFileObject(true)
+                val targetFile = resolveLspTargetFile(editorTab.file, uriString)
 
                 scope.launch { viewModel.editorManager.jumpToPosition(targetFile, editorTab.projectRoot, range) }
                 return@launch
@@ -82,14 +94,10 @@ fun goToDefinition(scope: CoroutineScope, context: Context, viewModel: MainViewM
                         val range =
                             if (eitherDefinitions.isLeft) eitherDefinitions.left[index].range
                             else eitherDefinitions.right[index].targetSelectionRange
-                        var uriString =
+                        val uriString =
                             if (eitherDefinitions.isLeft) eitherDefinitions.left[index].uri
                             else eitherDefinitions.right[index].targetUri
-                        uriString = terminalToHostFile(uriString).path
-
-                        val uri = uriString.toUri()
-                        val targetFile =
-                            if (uri.scheme == null) File(uriString).toFileWrapper() else uri.toFileObject(true)
+                        val targetFile = resolveLspTargetFile(editorTab.file, uriString)
 
                         val snippetResult = snippetBuilder.generateLspSnippet(viewModel, targetFile, range)
                         CodeItem(
@@ -132,11 +140,7 @@ fun goToReferences(scope: CoroutineScope, context: Context, viewModel: MainViewM
             // If only one reference exists, immediately view reference
             if (references.size == 1) {
                 val range = references[0]!!.range
-                var uriString = references[0]!!.uri
-                uriString = terminalToHostFile(uriString).path
-
-                val uri = uriString.toUri()
-                val targetFile = if (uri.scheme == null) File(uriString).toFileWrapper() else uri.toFileObject(true)
+                val targetFile = resolveLspTargetFile(editorTab.file, references[0]!!.uri)
 
                 scope.launch { viewModel.editorManager.jumpToPosition(targetFile, editorTab.projectRoot, range) }
                 return@launch
@@ -147,11 +151,7 @@ fun goToReferences(scope: CoroutineScope, context: Context, viewModel: MainViewM
                 val snippetBuilder = SnippetBuilder(context)
                 editorState.findingsItems = references.mapNotNull { reference ->
                     val range = reference?.range ?: return@mapNotNull null
-                    var uriString = reference.uri
-                    uriString = terminalToHostFile(uriString).path
-
-                    val uri = uriString.toUri()
-                    val targetFile = if (uri.scheme == null) File(uriString).toFileWrapper() else uri.toFileObject(true)
+                    val targetFile = resolveLspTargetFile(editorTab.file, reference.uri)
 
                     val snippetResult = snippetBuilder.generateLspSnippet(viewModel, targetFile, range)
                     CodeItem(
@@ -233,7 +233,10 @@ fun renameSymbol(scope: CoroutineScope, editorTab: EditorTab) {
                             return@launch
                         }
 
-                        val edits = changes[file.toUri().toString()]!!
+                        val key =
+                            if (file is com.rk.file.SshFileObject) File(file.remotePath).toURI().toString()
+                            else file.toUri().toString()
+                        val edits = (changes[key] ?: changes.values.firstOrNull())!!
                         baseLspConnector.getEventManager()!!.emitAsync(EventType.applyEdits) {
                             put("edits", edits)
                             put(editor.text)

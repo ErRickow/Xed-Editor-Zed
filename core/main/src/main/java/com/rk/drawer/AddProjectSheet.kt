@@ -70,6 +70,20 @@ fun AddProjectSheet(
             val storageOptions =
                 remember(allOptions) { allOptions.filter { it.category == AddProjectCategory.STORAGE } }
 
+            SectionHeader("Remote")
+
+            AddDialogItem(
+                icon = Icon.ResourceIcon(drawables.server),
+                title = "Connect to SSH Server",
+                description = "Open remote folder, LSP, Git, Terminal & ACP over SSH",
+                onClick = {
+                    com.rk.components.GlobalDialogs.sshRemoteDialog.value = true
+                    onDismiss()
+                },
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
             SectionHeader(stringResource(strings.storage))
 
             AddDialogItem(

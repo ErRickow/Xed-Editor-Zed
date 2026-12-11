@@ -22,7 +22,6 @@ import com.rk.settings.SettingsRegistry
 import com.rk.settings.SettingsScreen
 import com.rk.settings.StorageDistributionScreen
 import com.rk.settings.about.AboutScreen
-import com.rk.settings.account.AccountScreen
 import com.rk.settings.app.SettingsAppScreen
 import com.rk.settings.debugOptions.AppLogs
 import com.rk.settings.debugOptions.DeveloperOptions
@@ -41,7 +40,6 @@ import com.rk.settings.lsp.LspInitializationOptions
 import com.rk.settings.lsp.LspServerDetail
 import com.rk.settings.lsp.LspServerLogs
 import com.rk.settings.lsp.LspSettings
-import com.rk.settings.support.Support
 import com.rk.settings.theme.ThemeScreen
 
 @Composable
@@ -55,7 +53,6 @@ fun SettingsNavHost(navController: NavHostController, activity: SettingsActivity
         remember(navController, activity) {
             navController.createGraph(startDestination = SettingsRoutes.Settings.route) {
                 composable(SettingsRoutes.Settings.route) { SettingsScreen(navController) }
-                composable(SettingsRoutes.Account.route) { AccountScreen() }
                 composable(SettingsRoutes.AppSettings.route) { SettingsAppScreen(activity, navController) }
                 composable(SettingsRoutes.EditorSettings.route) { SettingsEditorScreen(navController) }
                 composable(SettingsRoutes.Keybindings.route) { KeybindingsScreen() }
@@ -77,7 +74,6 @@ fun SettingsNavHost(navController: NavHostController, activity: SettingsActivity
                 }
                 composable(SettingsRoutes.DeveloperOptions.route) { DeveloperOptions(navController = navController) }
                 composable(SettingsRoutes.AppLogs.route) { AppLogs() }
-                composable(SettingsRoutes.Support.route) { Support() }
                 composable(SettingsRoutes.LanguageScreen.route) { LanguageScreen() }
                 composable(SettingsRoutes.Formatters.route) { FormatterSettings(navController) }
                 composable(SettingsRoutes.LspSettings.route) { LspSettings(navController) }

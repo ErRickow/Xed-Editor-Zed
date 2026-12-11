@@ -174,10 +174,19 @@ fun AiSettingsScreen(modifier: Modifier = Modifier, onOpenMemory: () -> Unit = {
         PreferenceGroup(heading = "ACP Agents (Agent Client Protocol)") {
             acpAgents.forEach { agent ->
                 val cmdPreview = (listOf(agent.command) + agent.args).joinToString(" ")
-                val runtimeTag = if (agent.runInUbuntu) "Ubuntu PRoot" else "Android"
+                val hostTag =
+                    when (agent.remoteHostId) {
+                        null -> if (agent.runInUbuntu) "Auto · Ubuntu PRoot" else "Auto · Android"
+                        "local" -> if (agent.runInUbuntu) "Local · Ubuntu PRoot" else "Local · Android"
+                        else -> {
+                            val sshName =
+                                com.rk.remote.SshRegistry.find(agent.remoteHostId)?.displayLabel() ?: agent.remoteHostId
+                            "SSH: $sshName"
+                        }
+                    }
                 SettingsItem(
                     label = agent.name,
-                    description = "$cmdPreview · $runtimeTag",
+                    description = "$cmdPreview · $hostTag",
                     singleLineDescription = true,
                     showSwitch = false,
                     startWidget = { ProviderIcon(Robot) },
@@ -417,7 +426,20 @@ private fun AcpAgentDialog(
     var envText by
         remember(initial.id) { mutableStateOf(initial.env.entries.joinToString("\n") { "${it.key}=${it.value}" }) }
     var runInUbuntu by remember(initial.id) { mutableStateOf(initial.runInUbuntu) }
+    var remoteHostId by remember(initial.id) { mutableStateOf(initial.remoteHostId) }
+    var hostMenuExpanded by remember { mutableStateOf(false) }
     var showError by remember(initial.id) { mutableStateOf(false) }
+    val sshHosts = remember { com.rk.remote.SshRegistry.allHosts() }
+
+    val selectedHostLabel =
+        when (remoteHostId) {
+            null -> "Auto (follow workspace)"
+            "local" -> "Local device"
+            else -> {
+                val found = sshHosts.firstOrNull { it.id == remoteHostId }
+                if (found != null) "SSH: ${found.displayLabel()}" else "SSH: $remoteHostId"
+            }
+        }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -463,9 +485,69 @@ private fun AcpAgentDialog(
                 )
                 Spacer(Modifier.height(10.dp))
 
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { hostMenuExpanded = true }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Execution host", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = selectedHostLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Icon(imageVector = Icons.Filled.KeyboardArrowDown, contentDescription = null)
+                    }
+
+                    DropdownMenu(
+                        expanded = hostMenuExpanded,
+                        onDismissRequest = { hostMenuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Auto (follow workspace)") },
+                            trailingIcon = {
+                                if (remoteHostId == null) Icon(Icons.Filled.Check, contentDescription = null)
+                            },
+                            onClick = {
+                                remoteHostId = null
+                                hostMenuExpanded = false
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Local device") },
+                            trailingIcon = {
+                                if (remoteHostId == "local") Icon(Icons.Filled.Check, contentDescription = null)
+                            },
+                            onClick = {
+                                remoteHostId = "local"
+                                hostMenuExpanded = false
+                            },
+                        )
+                        sshHosts.forEach { host ->
+                            DropdownMenuItem(
+                                text = { Text("SSH: ${host.displayLabel()}") },
+                                trailingIcon = {
+                                    if (remoteHostId == host.id) Icon(Icons.Filled.Check, contentDescription = null)
+                                },
+                                onClick = {
+                                    remoteHostId = host.id
+                                    hostMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "Run inside Ubuntu (PRoot) sandbox",
+                        text = "Run inside Ubuntu (PRoot) when local",
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.weight(1f),
                     )
@@ -498,6 +580,7 @@ private fun AcpAgentDialog(
                             args = parsedArgs,
                             env = parsedEnv,
                             runInUbuntu = runInUbuntu,
+                            remoteHostId = remoteHostId,
                         )
                     )
                 }

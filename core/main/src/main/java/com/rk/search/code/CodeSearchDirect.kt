@@ -4,6 +4,7 @@ import android.content.Context
 import com.rk.activities.main.MainViewModel
 import com.rk.file.FileObject
 import com.rk.search.CodeItem
+import com.rk.search.utils.GitIgnoreHierarchy
 import com.rk.search.utils.GlobExcluder
 import com.rk.search.utils.SearchUtils
 import com.rk.settings.Settings
@@ -17,7 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.withContext
 
-/** Code search using filesystem traversal. No index required. */
+/** Code search using filesystem traversal with optional Regex, Whole Word, and .gitignore filtering. */
 class CodeSearchDirect(
     private val context: Context,
     private val projectRoot: FileObject,
@@ -25,6 +26,9 @@ class CodeSearchDirect(
     private val fileMaskFilter: (String) -> Boolean,
     private val excluder: GlobExcluder,
     private val ignoreCase: Boolean,
+    private val regex: Boolean = false,
+    private val wholeWord: Boolean = false,
+    private val respectGitIgnore: Boolean = true,
     private val openPaths: Set<String>,
 ) : CodeSearchStrategy {
 
@@ -37,6 +41,8 @@ class CodeSearchDirect(
             try {
                 searchRecursively(
                     parent = projectRoot,
+                    parentRelPath = "",
+                    ignoreHierarchy = GitIgnoreHierarchy(),
                     isResultHidden = false,
                     query = query,
                     sendFn = { send(it) },
@@ -51,12 +57,30 @@ class CodeSearchDirect(
 
     private suspend fun searchRecursively(
         parent: FileObject,
+        parentRelPath: String,
+        ignoreHierarchy: GitIgnoreHierarchy,
         isResultHidden: Boolean,
         query: String,
         sendFn: suspend (CodeItem) -> Unit,
     ) {
         try {
             val childFiles = parent.listFiles()
+            val nextHierarchy =
+                if (respectGitIgnore) {
+                    val gitIgnoreFile = childFiles.firstOrNull { it.isFile() && it.getName() == ".gitignore" }
+                    if (gitIgnoreFile != null) {
+                        val content = runCatching { gitIgnoreFile.readText() }.getOrNull()
+                        if (!content.isNullOrBlank()) {
+                            ignoreHierarchy.withAdditionalMatcher(parentRelPath, content)
+                        } else {
+                            ignoreHierarchy
+                        }
+                    } else {
+                        ignoreHierarchy
+                    }
+                } else {
+                    ignoreHierarchy
+                }
 
             for (file in childFiles) {
                 currentCoroutineContext().ensureActive()
@@ -64,16 +88,21 @@ class CodeSearchDirect(
                 val path = file.getAbsolutePath()
                 if (path in openPaths) continue
 
+                val fileName = file.getName()
+                val relPath = if (parentRelPath.isEmpty()) fileName else "$parentRelPath/$fileName"
+
+                if (respectGitIgnore && nextHierarchy.isIgnored(relPath, file.isDirectory())) continue
+
                 val fileExt = file.getExtension()
                 if (file.isFile() && !fileMaskFilter(fileExt)) continue
 
                 if (excluder.isExcluded(path)) continue
 
-                val isHidden = file.getName().startsWith(".") || isResultHidden
+                val isHidden = fileName.startsWith(".") || isResultHidden
                 if (isHidden && !Settings.show_hidden_files_search) continue
 
                 if (file.isDirectory()) {
-                    searchRecursively(file, isHidden, query, sendFn)
+                    searchRecursively(file, relPath, nextHierarchy, isHidden, query, sendFn)
                     continue
                 }
 
@@ -85,10 +114,17 @@ class CodeSearchDirect(
                         lineSequence.forEachIndexed { lineIndex, line ->
                             val chunks = line.chunked(MAX_CHUNK_SIZE)
                             chunks.forEachIndexed { chunkIndex, chunk ->
-                                val indices = SearchUtils.findAllIndices(chunk, query, ignoreCase = ignoreCase)
-                                for (index in indices) {
+                                val matches =
+                                    SearchUtils.findAllMatches(
+                                        text = chunk,
+                                        query = query,
+                                        ignoreCase = ignoreCase,
+                                        regex = regex,
+                                        wholeWord = wholeWord,
+                                    )
+                                for (match in matches) {
                                     currentCoroutineContext().ensureActive()
-                                    val absoluteCharIndex = (chunkIndex * MAX_CHUNK_SIZE) + index
+                                    val absoluteCharIndex = (chunkIndex * MAX_CHUNK_SIZE) + match.start
                                     currentCoroutineContext().ensureActive()
                                     sendFn(
                                         SearchUtils.createCodeItem(
@@ -100,6 +136,7 @@ class CodeSearchDirect(
                                             file = file,
                                             projectRoot = projectRoot,
                                             lineIndex = lineIndex,
+                                            matchLength = match.length,
                                         )
                                     )
                                 }

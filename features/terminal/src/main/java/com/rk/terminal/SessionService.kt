@@ -13,6 +13,8 @@ import android.os.PowerManager
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.core.app.NotificationCompat
 import com.rk.activities.terminal.Terminal
+import com.rk.remote.SshPtyHandle
+import com.rk.remote.SshSessionManager
 import com.rk.resources.drawables
 import com.rk.resources.getString
 import com.rk.resources.strings
@@ -21,10 +23,15 @@ import com.rk.utils.logError
 import com.rk.utils.terminalToHostFile
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import com.termux.terminal.TerminalStreamBridge
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
 
 class SessionService : Service() {
     private val sessions = hashMapOf<SessionId, TerminalSession>()
@@ -54,6 +61,57 @@ class SessionService : Service() {
                     updateNotification()
                     SessionInfo(id, pwd, session)
                 }
+        }
+
+        fun createSshSession(
+            id: SessionId,
+            hostId: String,
+            remotePath: String,
+            client: TerminalSessionClient,
+        ): SessionInfo {
+            val bridge =
+                object : TerminalStreamBridge {
+                    @Volatile private var handle: SshPtyHandle? = null
+
+                    override fun start(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
+                        handle = runBlocking {
+                            SshSessionManager.openPtyChannel(
+                                hostId = hostId,
+                                cwd = remotePath,
+                                columns = columns,
+                                rows = rows,
+                                widthPx = cellWidthPixels,
+                                heightPx = cellHeightPixels,
+                            )
+                        }
+                    }
+
+                    override fun getInputStream(): InputStream =
+                        handle?.inputStream ?: throw IOException("SSH PTY channel not started")
+
+                    override fun getOutputStream(): OutputStream =
+                        handle?.outputStream ?: throw IOException("SSH PTY channel not started")
+
+                    override fun resize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
+                        handle?.resize(columns, rows, cellWidthPixels, cellHeightPixels)
+                    }
+
+                    override fun waitFor(): Int = handle?.waitFor() ?: 0
+
+                    override fun close() {
+                        handle?.close()
+                        handle = null
+                    }
+                }
+            val session = TerminalSession(bridge, Settings.terminal_scrollback_buffer, client)
+            val pwd = "ssh://$hostId/$remotePath"
+            sessions[id] = session
+            sessionWorkDirs[id] = pwd
+            if (!_sessionList.value.contains(id)) {
+                _sessionList.update { list -> list + id }
+            }
+            updateNotification()
+            return SessionInfo(id, pwd, session)
         }
 
         fun getSession(id: SessionId): TerminalSession? {

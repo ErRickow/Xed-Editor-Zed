@@ -330,6 +330,10 @@ fun Uri.toFileObject(expectedIsFile: Boolean): FileObject {
         return FileWrapper(File(this.path!!))
     }
 
+    if (this.scheme == "ssh") {
+        return SshFileObject.fromAbsolutePath(toString(), isDir = !expectedIsFile) ?: NetWrapper(URL("http://invalid"))
+    }
+
     if (this.scheme == "http" || this.scheme == "https") {
         return NetWrapper(URL(toString()))
     }

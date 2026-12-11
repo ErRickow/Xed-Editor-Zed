@@ -96,6 +96,26 @@ interface AcpClientHandler {
     suspend fun onReadTextFile(path: String, line: Int?, limit: Int?): String
 
     suspend fun onWriteTextFile(path: String, content: String)
+
+    suspend fun onTerminalCreate(request: AcpTerminalCreateRequest): String {
+        throw AcpException("Terminal capability not available")
+    }
+
+    suspend fun onTerminalOutput(terminalId: String): AcpTerminalOutputResult {
+        throw AcpException("Terminal capability not available")
+    }
+
+    suspend fun onTerminalWaitForExit(terminalId: String): AcpTerminalWaitResult {
+        throw AcpException("Terminal capability not available")
+    }
+
+    suspend fun onTerminalKill(terminalId: String) {
+        throw AcpException("Terminal capability not available")
+    }
+
+    suspend fun onTerminalRelease(terminalId: String) {
+        throw AcpException("Terminal capability not available")
+    }
 }
 
 class AcpClient(
@@ -159,10 +179,26 @@ class AcpClient(
         return AcpProtocol.parseInitializeResult(result)
     }
 
-    suspend fun newSession(cwd: String): String {
+    suspend fun newSessionInfo(cwd: String): AcpSessionInfo {
         val result = sendRequest("session/new", AcpProtocol.newSessionParams(cwd))
-        return AcpProtocol.parseNewSessionResult(result)
+        return AcpProtocol.parseSessionInfo(result)
             ?: throw AcpException("ACP initialize/session response missing sessionId")
+    }
+
+    suspend fun newSession(cwd: String): String = newSessionInfo(cwd).sessionId
+
+    suspend fun loadSession(sessionId: String, cwd: String): AcpSessionInfo {
+        val result = sendRequest("session/load", AcpProtocol.loadSessionParams(sessionId, cwd))
+        return AcpProtocol.parseSessionInfo(result, fallbackSessionId = sessionId)
+            ?: AcpSessionInfo(sessionId = sessionId)
+    }
+
+    suspend fun setMode(sessionId: String, modeId: String) {
+        sendRequest("session/set_mode", AcpProtocol.setSessionModeParams(sessionId, modeId))
+    }
+
+    suspend fun setModel(sessionId: String, modelId: String) {
+        sendRequest("session/set_model", AcpProtocol.setSessionModelParams(sessionId, modelId))
     }
 
     suspend fun prompt(sessionId: String, text: String): AcpPromptResult {
@@ -229,6 +265,44 @@ class AcpClient(
                             val path = params.str("path") ?: throw AcpException("Missing path in fs/write_text_file")
                             val content = params.str("content") ?: ""
                             handler.onWriteTextFile(path, content)
+                            AcpProtocol.buildResultResponse(id, JsonObject(emptyMap()))
+                        }
+
+                        "terminal/create" -> {
+                            val req = AcpProtocol.parseTerminalCreateRequest(params)
+                            val terminalId = handler.onTerminalCreate(req)
+                            AcpProtocol.buildResultResponse(
+                                id,
+                                buildJsonObject { put("terminalId", terminalId) },
+                            )
+                        }
+
+                        "terminal/output" -> {
+                            val terminalId =
+                                params.str("terminalId") ?: throw AcpException("Missing terminalId in terminal/output")
+                            val result = handler.onTerminalOutput(terminalId)
+                            AcpProtocol.buildResultResponse(id, AcpProtocol.buildTerminalOutputResult(result))
+                        }
+
+                        "terminal/wait_for_exit" -> {
+                            val terminalId =
+                                params.str("terminalId")
+                                    ?: throw AcpException("Missing terminalId in terminal/wait_for_exit")
+                            val result = handler.onTerminalWaitForExit(terminalId)
+                            AcpProtocol.buildResultResponse(id, AcpProtocol.buildTerminalWaitResult(result))
+                        }
+
+                        "terminal/kill" -> {
+                            val terminalId =
+                                params.str("terminalId") ?: throw AcpException("Missing terminalId in terminal/kill")
+                            handler.onTerminalKill(terminalId)
+                            AcpProtocol.buildResultResponse(id, JsonObject(emptyMap()))
+                        }
+
+                        "terminal/release" -> {
+                            val terminalId =
+                                params.str("terminalId") ?: throw AcpException("Missing terminalId in terminal/release")
+                            handler.onTerminalRelease(terminalId)
                             AcpProtocol.buildResultResponse(id, JsonObject(emptyMap()))
                         }
 

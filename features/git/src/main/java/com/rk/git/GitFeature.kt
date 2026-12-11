@@ -123,11 +123,16 @@ class GitFeature : Feature {
         subscriptions.add(
             Events.subscribe<FileTreeEvent.Opened> { event ->
                 val viewModel = gitViewModel ?: return@subscribe
-                val gitRoot = findGitRoot(event.projectRoot.getAbsolutePath())
-                if (gitRoot != null) {
-                    viewModel.loadRepository(gitRoot)
+                val projectRoot = event.projectRoot
+                if (projectRoot is com.rk.file.SshFileObject) {
+                    viewModel.loadRemoteRepository(projectRoot)
                 } else {
-                    viewModel.disposeRepository()
+                    val gitRoot = findGitRoot(projectRoot.getAbsolutePath())
+                    if (gitRoot != null) {
+                        viewModel.loadRepository(gitRoot)
+                    } else {
+                        viewModel.disposeRepository()
+                    }
                 }
             }
         )

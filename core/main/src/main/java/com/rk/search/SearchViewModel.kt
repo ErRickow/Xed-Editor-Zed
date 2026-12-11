@@ -6,11 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.rk.activities.main.MainViewModel
 import com.rk.editor.Editor
 import com.rk.file.FileObject
+import com.rk.file.SshFileObject
 import com.rk.search.code.CodeSearchDirect
 import com.rk.search.code.CodeSearchIndexed
+import com.rk.search.code.CodeSearchRemote
 import com.rk.search.code.CodeSearchStrategy
 import com.rk.search.file.FileSearchDirect
 import com.rk.search.file.FileSearchIndexed
+import com.rk.search.file.FileSearchRemote
 import com.rk.search.file.FileSearchStrategy
 import com.rk.search.index.FileMeta
 import com.rk.search.index.IndexDatabase
@@ -26,6 +29,7 @@ import com.rk.utils.logError
 import com.rk.utils.parseExtensions
 import com.rk.utils.toast
 import java.nio.charset.Charset
+import java.util.regex.PatternSyntaxException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -96,6 +100,18 @@ class SearchViewModel : ViewModel() {
     private val _ignoreCase = MutableStateFlow(true)
     val ignoreCase = _ignoreCase.asStateFlow()
 
+    private val _searchRegex = MutableStateFlow(false)
+    val searchRegex = _searchRegex.asStateFlow()
+
+    private val _searchWholeWord = MutableStateFlow(false)
+    val searchWholeWord = _searchWholeWord.asStateFlow()
+
+    private val _respectGitIgnore = MutableStateFlow(true)
+    val respectGitIgnore = _respectGitIgnore.asStateFlow()
+
+    private val _regexError = MutableStateFlow<String?>(null)
+    val regexError = _regexError.asStateFlow()
+
     private val _isReplaceShown = MutableStateFlow(false)
     val isReplaceShown = _isReplaceShown.asStateFlow()
 
@@ -120,6 +136,18 @@ class SearchViewModel : ViewModel() {
 
     fun setIgnoreCase(value: Boolean) {
         _ignoreCase.value = value
+    }
+
+    fun setSearchRegex(value: Boolean) {
+        _searchRegex.value = value
+    }
+
+    fun setSearchWholeWord(value: Boolean) {
+        _searchWholeWord.value = value
+    }
+
+    fun setRespectGitIgnore(value: Boolean) {
+        _respectGitIgnore.value = value
     }
 
     fun setCodeSearchQuery(value: String) {
@@ -165,10 +193,10 @@ class SearchViewModel : ViewModel() {
                     )
 
                 val strategy: FileSearchStrategy =
-                    if (useIndex) {
-                        FileSearchIndexed(context)
-                    } else {
-                        FileSearchDirect(excluder)
+                    when {
+                        projectRoot is SshFileObject -> FileSearchRemote(excluder, _respectGitIgnore.value)
+                        useIndex -> FileSearchIndexed(context)
+                        else -> FileSearchDirect(excluder, _respectGitIgnore.value)
                     }
 
                 _fileSearchResults.value = strategy.search(_fileSearchQuery.value, projectRoot)
@@ -199,9 +227,29 @@ class SearchViewModel : ViewModel() {
         cancelCodeSearch()
 
         if (_codeSearchQuery.value.isBlank()) {
+            _regexError.value = null
             _totalCodeSearchResults.value = 0
             _codeSearchResults.value = emptyMap()
             return
+        }
+
+        if (_searchRegex.value) {
+            try {
+                SearchUtils.compileSearchRegex(
+                    query = _codeSearchQuery.value,
+                    ignoreCase = _ignoreCase.value,
+                    regex = true,
+                    wholeWord = _searchWholeWord.value,
+                )
+                _regexError.value = null
+            } catch (e: PatternSyntaxException) {
+                _regexError.value = e.description ?: e.message ?: "Invalid regex"
+                _totalCodeSearchResults.value = 0
+                _codeSearchResults.value = emptyMap()
+                return
+            }
+        } else {
+            _regexError.value = null
         }
 
         _isSearchingCode.value = true
@@ -221,25 +269,42 @@ class SearchViewModel : ViewModel() {
 
                 // Search in remaining files
                 val strategy: CodeSearchStrategy =
-                    if (useIndex) {
-                        CodeSearchIndexed(
-                            context = context,
-                            projectRoot = projectRoot,
-                            mainViewModel = mainViewModel,
-                            fileMaskFilter = ::matchesFileMask,
-                            ignoreCase = _ignoreCase.value,
-                            openPaths = openPaths,
-                        )
-                    } else {
-                        CodeSearchDirect(
-                            context = context,
-                            projectRoot = projectRoot,
-                            mainViewModel = mainViewModel,
-                            fileMaskFilter = ::matchesFileMask,
-                            excluder = excluder,
-                            ignoreCase = _ignoreCase.value,
-                            openPaths = openPaths,
-                        )
+                    when {
+                        projectRoot is SshFileObject ->
+                            CodeSearchRemote(
+                                context = context,
+                                projectRoot = projectRoot,
+                                mainViewModel = mainViewModel,
+                                fileMaskFilter = ::matchesFileMask,
+                                excluder = excluder,
+                                ignoreCase = _ignoreCase.value,
+                                regex = _searchRegex.value,
+                                wholeWord = _searchWholeWord.value,
+                                respectGitIgnore = _respectGitIgnore.value,
+                                openPaths = openPaths,
+                            )
+                        useIndex && !_searchRegex.value && !_searchWholeWord.value && !_respectGitIgnore.value ->
+                            CodeSearchIndexed(
+                                context = context,
+                                projectRoot = projectRoot,
+                                mainViewModel = mainViewModel,
+                                fileMaskFilter = ::matchesFileMask,
+                                ignoreCase = _ignoreCase.value,
+                                openPaths = openPaths,
+                            )
+                        else ->
+                            CodeSearchDirect(
+                                context = context,
+                                projectRoot = projectRoot,
+                                mainViewModel = mainViewModel,
+                                fileMaskFilter = ::matchesFileMask,
+                                excluder = excluder,
+                                ignoreCase = _ignoreCase.value,
+                                regex = _searchRegex.value,
+                                wholeWord = _searchWholeWord.value,
+                                respectGitIgnore = _respectGitIgnore.value,
+                                openPaths = openPaths,
+                            )
                     }
 
                 strategy.search(_codeSearchQuery.value).collect { codeItem ->
@@ -279,8 +344,15 @@ class SearchViewModel : ViewModel() {
                 for (lineIndex in 0 until lineCount) {
 
                     val line = content.getLine(lineIndex).toString()
-                    val indices = SearchUtils.findAllIndices(line, _codeSearchQuery.value, _ignoreCase.value)
-                    for (index in indices) {
+                    val matches =
+                        SearchUtils.findAllMatches(
+                            text = line,
+                            query = _codeSearchQuery.value,
+                            ignoreCase = _ignoreCase.value,
+                            regex = _searchRegex.value,
+                            wholeWord = _searchWholeWord.value,
+                        )
+                    for (match in matches) {
                         currentCoroutineContext().ensureActive()
 
                         val codeItem =
@@ -288,12 +360,13 @@ class SearchViewModel : ViewModel() {
                                 context = context,
                                 mainViewModel = mainViewModel,
                                 text = line,
-                                charIndex = index,
+                                charIndex = match.start,
                                 query = _codeSearchQuery.value,
                                 file = file,
                                 projectRoot = projectRoot,
                                 lineIndex = lineIndex,
                                 isOpen = true,
+                                matchLength = match.length,
                             )
 
                         addCodeResult(codeItem)
@@ -449,6 +522,7 @@ class SearchViewModel : ViewModel() {
     }
 
     fun syncIndex(file: FileObject) {
+        if (file is SshFileObject) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val databases = IndexDatabase.findDatabasesFor(file)

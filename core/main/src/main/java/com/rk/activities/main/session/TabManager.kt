@@ -15,18 +15,29 @@ import com.rk.tabs.base.Tab
 import com.rk.tabs.editor.EditorTab
 import kotlinx.coroutines.launch
 
+data class ClosedTabRecord(
+    val file: com.rk.file.FileObject,
+    val projectRoot: com.rk.file.FileObject?,
+    val scopeRoot: com.rk.file.FileObject?,
+)
+
 class TabManager(private val viewModel: MainViewModel) {
     private val _tabs = mutableStateListOf<Tab>()
     val tabs: List<Tab>
         get() = _tabs.toList()
 
     private val selectionHistory = mutableListOf<Tab>()
+    private val closedTabHistory = ArrayDeque<ClosedTabRecord>()
 
     var currentTabIndex by mutableIntStateOf(0)
         private set
 
     val currentTab: Tab?
         get() = _tabs.getOrNull(currentTabIndex)
+
+    fun hasClosedTabs(): Boolean = closedTabHistory.isNotEmpty()
+
+    fun popLastClosedTab(): ClosedTabRecord? = closedTabHistory.removeLastOrNull()
 
     fun addTab(tab: Tab, switchToTab: Boolean, checkDuplicate: Boolean = true) {
         if (tab.scopeRoot == null) {
@@ -67,6 +78,22 @@ class TabManager(private val viewModel: MainViewModel) {
         if (index !in _tabs.indices) return
 
         val tab = _tabs[index]
+        if (tab is EditorTab) {
+            tab.file?.let { closedFile ->
+                if (closedTabHistory.lastOrNull()?.file != closedFile) {
+                    if (closedTabHistory.size >= 30) {
+                        closedTabHistory.removeFirst()
+                    }
+                    closedTabHistory.addLast(
+                        ClosedTabRecord(
+                            file = closedFile,
+                            projectRoot = tab.projectRoot,
+                            scopeRoot = tab.scopeRoot,
+                        )
+                    )
+                }
+            }
+        }
         tab.onTabRemoved()
         _tabs.removeAt(index)
         selectionHistory.remove(tab)

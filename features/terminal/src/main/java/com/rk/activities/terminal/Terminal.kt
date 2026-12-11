@@ -124,9 +124,24 @@ class Terminal : AppCompatActivity() {
 
     fun handleIntent(intent: Intent) {
         this.intent = intent
-        val pwd = intent.getStringExtra("cwd") ?: return
         val binder = sessionBinder?.get() ?: return
         terminalView.get() ?: return
+
+        val sshHostId = intent.getStringExtra("ssh_host_id")
+        if (!sshHostId.isNullOrBlank()) {
+            val sshRemotePath = intent.getStringExtra("ssh_remote_path") ?: "~"
+            val hostLabel = com.rk.remote.SshRegistry.find(sshHostId)?.displayLabel() ?: sshHostId
+            val sessionId = "ssh:$hostLabel:${sshRemotePath.ifBlank { "~" }}"
+            if (binder.getSession(sessionId) == null) {
+                binder.createSshSession(sessionId, sshHostId, sshRemotePath, TerminalBackEnd())
+            }
+            binder.getService().currentSession.value = sessionId
+            this@Terminal.changeSession(sessionId)
+            setIntent(Intent())
+            return
+        }
+
+        val pwd = intent.getStringExtra("cwd") ?: return
 
         val sessionId = File(pwd).name
 
@@ -217,6 +232,12 @@ class Terminal : AppCompatActivity() {
         }
 
         LaunchedEffect(Unit) {
+            val sshHostId = intent.getStringExtra("ssh_host_id")
+            if (!sshHostId.isNullOrBlank()) {
+                needsDownload = false
+                installNextStage = NEXT_STAGE.NONE
+                return@LaunchedEffect
+            }
             try {
                 val abi = Build.SUPPORTED_ABIS
                 val playStore = AppFlavour.current.isPlayStore

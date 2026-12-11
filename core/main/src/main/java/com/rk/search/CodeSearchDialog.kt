@@ -2,6 +2,7 @@ package com.rk.search
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -29,6 +31,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -55,10 +58,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.rk.activities.main.MainViewModel
@@ -95,6 +100,10 @@ fun CodeSearchDialog(
     val isReplaceShown by searchViewModel.isReplaceShown.collectAsStateWithLifecycle()
     val showOptionsMenu by searchViewModel.showOptionsMenu.collectAsStateWithLifecycle()
     val ignoreCase by searchViewModel.ignoreCase.collectAsStateWithLifecycle()
+    val searchRegex by searchViewModel.searchRegex.collectAsStateWithLifecycle()
+    val searchWholeWord by searchViewModel.searchWholeWord.collectAsStateWithLifecycle()
+    val respectGitIgnore by searchViewModel.respectGitIgnore.collectAsStateWithLifecycle()
+    val regexError by searchViewModel.regexError.collectAsStateWithLifecycle()
     val isSearchingCode by searchViewModel.isSearchingCode.collectAsStateWithLifecycle()
     val totalCodeSearchResults by searchViewModel.totalCodeSearchResults.collectAsStateWithLifecycle()
     val codeSearchResultsOrder by searchViewModel.codeSearchResultsOrder.collectAsStateWithLifecycle()
@@ -121,6 +130,9 @@ fun CodeSearchDialog(
         isIndexingProject,
         codeSearchQuery,
         ignoreCase,
+        searchRegex,
+        searchWholeWord,
+        respectGitIgnore,
         fileMaskText,
     ) {
         searchViewModel.launchCodeSearch(context, mainViewModel, projectFile)
@@ -258,6 +270,45 @@ fun CodeSearchDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                     },
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                FilterChip(
+                    selected = !ignoreCase,
+                    onClick = { searchViewModel.setIgnoreCase(!ignoreCase) },
+                    label = { Text("Aa", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
+                )
+                FilterChip(
+                    selected = searchWholeWord,
+                    onClick = { searchViewModel.setSearchWholeWord(!searchWholeWord) },
+                    label = { Text("W", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
+                )
+                FilterChip(
+                    selected = searchRegex,
+                    onClick = { searchViewModel.setSearchRegex(!searchRegex) },
+                    label = { Text(".*", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
+                )
+                FilterChip(
+                    selected = respectGitIgnore,
+                    onClick = { searchViewModel.setRespectGitIgnore(!respectGitIgnore) },
+                    label = { Text(".gitignore", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
+                )
+            }
+
+            if (regexError != null) {
+                Text(
+                    text = regexError!!,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
                 )
             }
 

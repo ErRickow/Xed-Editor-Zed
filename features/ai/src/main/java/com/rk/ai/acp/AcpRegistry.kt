@@ -86,26 +86,41 @@ object AcpRegistry {
             isBuiltinPreset = false,
         )
 
-    suspend fun launchTransport(config: AcpAgentConfig, workingDir: String): ProcessAcpTransport {
+    suspend fun launchTransport(
+        config: AcpAgentConfig,
+        workingDir: String,
+        remoteHostId: String? = null,
+    ): ProcessAcpTransport {
         val cmd = config.command.trim()
         require(cmd.isNotEmpty()) { "ACP agent command cannot be empty." }
 
         val process =
-            if (config.runInUbuntu) {
-                ubuntuProcess(
-                    workingDir = workingDir,
-                    command = listOf(cmd) + config.args,
-                    extraEnv = config.env,
-                )
-            } else {
-                withContext(Dispatchers.IO) {
-                    val builder = ProcessBuilder(listOf(cmd) + config.args)
-                    val workDirFile = File(workingDir)
-                    if (workDirFile.isDirectory) {
-                        builder.directory(workDirFile)
+            when {
+                remoteHostId != null -> {
+                    com.rk.remote.SshSessionManager.openExecProcess(
+                        hostId = remoteHostId,
+                        command = listOf(cmd) + config.args,
+                        cwd = workingDir,
+                        env = config.env,
+                    )
+                }
+                config.runInUbuntu -> {
+                    ubuntuProcess(
+                        workingDir = workingDir,
+                        command = listOf(cmd) + config.args,
+                        extraEnv = config.env,
+                    )
+                }
+                else -> {
+                    withContext(Dispatchers.IO) {
+                        val builder = ProcessBuilder(listOf(cmd) + config.args)
+                        val workDirFile = File(workingDir)
+                        if (workDirFile.isDirectory) {
+                            builder.directory(workDirFile)
+                        }
+                        builder.environment().putAll(config.env)
+                        builder.start()
                     }
-                    builder.environment().putAll(config.env)
-                    builder.start()
                 }
             }
         return ProcessAcpTransport(process)

@@ -215,14 +215,34 @@ fun Editor.registerXedEvents(
         val diagnostics = event.newDiagnosticsEvent
         var errors = 0
         var warnings = 0
+        val contentText = text
+        val textLength = contentText.length
+        val items = ArrayList<EditorDiagnosticItem>(diagnostics.size)
         for (diagnostic in diagnostics) {
             when (diagnostic.severity) {
                 io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion.SEVERITY_ERROR -> errors++
                 io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion.SEVERITY_WARNING -> warnings++
             }
+            val pos = runCatching {
+                contentText.indexer.getCharPosition(diagnostic.startIndex.coerceIn(0, textLength))
+            }
+                .getOrNull()
+            val message =
+                diagnostic.detail?.briefMessage?.toString()?.takeIf { it.isNotBlank() }
+                    ?: diagnostic.detail?.detailedMessage?.toString()?.takeIf { it.isNotBlank() }
+                    ?: "Diagnostic"
+            items.add(
+                EditorDiagnosticItem(
+                    line = pos?.line ?: 0,
+                    column = pos?.column ?: 0,
+                    severity = diagnostic.severity,
+                    message = message,
+                )
+            )
         }
         editorTab.editorState.errorCount = errors
         editorTab.editorState.warningCount = warnings
+        editorTab.editorState.diagnosticsList = items
 
         if (file != null) {
             val viewModel = fileTreeViewModel.get()
@@ -304,6 +324,9 @@ fun Editor.registerXedEvents(
                     keyCode == KeyEvent.KEYCODE_R ||
                     keyCode == KeyEvent.KEYCODE_D ||
                     keyCode == KeyEvent.KEYCODE_P ||
+                    keyCode == KeyEvent.KEYCODE_T ||
+                    keyCode == KeyEvent.KEYCODE_O ||
+                    keyCode == KeyEvent.KEYCODE_M ||
                     keyCode == KeyEvent.KEYCODE_W ||
                     keyCode == KeyEvent.KEYCODE_Y ||
                     keyCode == KeyEvent.KEYCODE_Z ||
@@ -343,12 +366,12 @@ private suspend fun Editor.connectLsp(
             return
         }
 
-    if (!FeatureRegistry.isEnabled("feature_terminal")) {
+    if (!FeatureRegistry.isEnabled("feature_terminal") && file !is com.rk.file.SshFileObject) {
         servers = servers.filter { it.getConnectionConfig() !is LspConnectionConfig.Process }
     }
 
-    // Language servers fail with content URIs
-    if (file !is FileWrapper) {
+    // Language servers fail with content URIs (SSH remote files run on the remote server instead)
+    if (file !is FileWrapper && file !is com.rk.file.SshFileObject) {
         servers = servers.filter { Preference.getBoolean("lsp_${it.id}_run_external", false) }
     }
 
@@ -439,17 +462,36 @@ private suspend fun FileObject.getExtensionServers(
         (LspRegistry.extensionServers.value + LspRegistry.builtInServers.value).filter { server ->
             server.isSupported(this)
         }
-    return servers.filterActiveLspServers(activity, scope)
+    return servers.filterActiveLspServers(activity, scope, this as? com.rk.file.SshFileObject)
 }
 
 private suspend fun List<LspServer>.filterActiveLspServers(
     activity: Activity,
     scope: CoroutineScope,
+    sshFile: com.rk.file.SshFileObject? = null,
 ): MutableList<LspServer> {
     val matchedServers = mutableListOf<LspServer>()
 
     this.forEach { server ->
         if (!Preference.getBoolean("lsp_${server.id}", true)) {
+            return@forEach
+        }
+
+        if (sshFile != null) {
+            val cfg = server.getConnectionConfig()
+            if (cfg is LspConnectionConfig.Process && cfg.command.isNotEmpty()) {
+                val binary = com.rk.remote.SshShellUtils.shellQuote(cfg.command.first())
+                val probe = runCatching {
+                    com.rk.remote.SshSessionManager.exec(
+                        sshFile.hostId,
+                        "command -v $binary >/dev/null 2>&1",
+                    )
+                }
+                    .getOrNull()
+                if (probe?.exitCode == 0) {
+                    matchedServers.add(server)
+                }
+            }
             return@forEach
         }
 

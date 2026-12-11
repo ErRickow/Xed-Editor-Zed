@@ -20,6 +20,8 @@ object AiWorkspace {
 
     fun nativeRootPath(): String? = root().nativePathOrNull()
 
+    fun sshRoot(): com.rk.file.SshFileObject? = root() as? com.rk.file.SshFileObject
+
     suspend fun resolve(path: String): FileObject {
         val segments = segmentsOf(path)
         val base = root()

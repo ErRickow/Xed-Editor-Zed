@@ -273,26 +273,31 @@ private fun ColumnScope.TerminalView(
                 setTextSize(dpToPx(Settings.terminal_font_size.toFloat(), context))
                 val client = TerminalBackEnd()
 
+                val binder = terminalActivity.sessionBinder?.get()!!
                 val session =
                     if (pendingCommand != null) {
-                        terminalActivity.sessionBinder?.get()!!.getService().currentSession.value = pendingCommand!!.id
-                        terminalActivity.sessionBinder?.get()!!.getSession(pendingCommand!!.id)
-                            ?: terminalActivity.sessionBinder
-                                ?.get()!!
-                                .createSession(pendingCommand!!.id, client, terminalActivity)
-                                .session
+                        binder.getService().currentSession.value = pendingCommand!!.id
+                        binder.getSession(pendingCommand!!.id)
+                            ?: binder.createSession(pendingCommand!!.id, client, terminalActivity).session
                     } else {
-                        terminalActivity.sessionBinder
-                            ?.get()!!
-                            .getSession(terminalActivity.sessionBinder?.get()!!.getService().currentSession.value)
-                            ?: terminalActivity.sessionBinder
-                                ?.get()!!
-                                .createSession(
-                                    terminalActivity.sessionBinder?.get()!!.getService().currentSession.value,
-                                    client,
-                                    terminalActivity,
-                                )
-                                .session
+                        val sshHostExtra = terminalActivity.intent.getStringExtra("ssh_host_id")
+                        if (!sshHostExtra.isNullOrBlank()) {
+                            val sshPathExtra = terminalActivity.intent.getStringExtra("ssh_remote_path") ?: "~"
+                            val hostLabel = com.rk.remote.SshRegistry.find(sshHostExtra)?.displayLabel() ?: sshHostExtra
+                            val sshId = "ssh:$hostLabel:${sshPathExtra.ifBlank { "~" }}"
+                            binder.getService().currentSession.value = sshId
+                            binder.getSession(sshId)
+                                ?: binder.createSshSession(sshId, sshHostExtra, sshPathExtra, client).session
+                        } else {
+                            binder.getSession(binder.getService().currentSession.value)
+                                ?: binder
+                                    .createSession(
+                                        binder.getService().currentSession.value,
+                                        client,
+                                        terminalActivity,
+                                    )
+                                    .session
+                        }
                     }
 
                 session.updateTerminalSessionClient(client)
@@ -422,15 +427,29 @@ private fun TerminalDrawer(drawerWidth: Dp, terminalActivity: Terminal, navContr
                             }
                             terminalView.get()?.let {
                                 val client = TerminalBackEnd()
-                                terminalActivity.sessionBinder
-                                    ?.get()!!
-                                    .createSession(
-                                        generateUniqueString(
-                                            terminalActivity.sessionBinder?.get()!!.getService().sessionList.value
-                                        ),
-                                        client,
-                                        terminalActivity,
-                                    )
+                                val binder = terminalActivity.sessionBinder?.get()!!
+                                val currentId = binder.getService().currentSession.value
+                                val sshHostExtra = terminalActivity.intent.getStringExtra("ssh_host_id")
+                                val sshPathExtra = terminalActivity.intent.getStringExtra("ssh_remote_path") ?: "~"
+                                val newId = generateUniqueString(binder.getService().sessionList.value)
+                                if (!sshHostExtra.isNullOrBlank()) {
+                                    binder.createSshSession(newId, sshHostExtra, sshPathExtra, client)
+                                } else if (currentId.startsWith("ssh:") && !com.rk.exec.isTerminalInstalled()) {
+                                    // Reuse the first configured host if local Ubuntu is not installed
+                                    val fallbackHost = com.rk.remote.SshRegistry.allHosts().firstOrNull()
+                                    if (fallbackHost != null) {
+                                        binder.createSshSession(
+                                            newId,
+                                            fallbackHost.id,
+                                            fallbackHost.defaultPath,
+                                            client,
+                                        )
+                                    } else {
+                                        binder.createSession(newId, client, terminalActivity)
+                                    }
+                                } else {
+                                    binder.createSession(newId, client, terminalActivity)
+                                }
                             }
                         }
                     ) {

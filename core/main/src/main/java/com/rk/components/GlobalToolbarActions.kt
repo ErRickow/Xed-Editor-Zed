@@ -43,6 +43,12 @@ object GlobalDialogs {
     val fileSearchDialog = MutableStateFlow(false)
 
     val codeSearchDialog = MutableStateFlow(false)
+
+    val sshRemoteDialog = MutableStateFlow(false)
+
+    val symbolOutlineDialog = MutableStateFlow(false)
+
+    val diagnosticsDialog = MutableStateFlow(false)
 }
 
 @Composable
@@ -81,6 +87,30 @@ fun GlobalDialogHost(viewModel: MainViewModel, drawerViewModel: DrawerViewModel)
     val addDialog by GlobalDialogs.addDialog.collectAsStateWithLifecycle()
     val fileSearchDialog by GlobalDialogs.fileSearchDialog.collectAsStateWithLifecycle()
     val codeSearchDialog by GlobalDialogs.codeSearchDialog.collectAsStateWithLifecycle()
+    val sshRemoteDialog by GlobalDialogs.sshRemoteDialog.collectAsStateWithLifecycle()
+    val symbolOutlineDialog by GlobalDialogs.symbolOutlineDialog.collectAsStateWithLifecycle()
+    val diagnosticsDialog by GlobalDialogs.diagnosticsDialog.collectAsStateWithLifecycle()
+
+    if (sshRemoteDialog) {
+        com.rk.remote.SshRemoteDialog(
+            drawerViewModel = drawerViewModel,
+            onDismiss = { GlobalDialogs.sshRemoteDialog.value = false },
+        )
+    }
+
+    if (symbolOutlineDialog) {
+        com.rk.lsp.SymbolOutlineDialog(
+            viewModel = viewModel,
+            onDismiss = { GlobalDialogs.symbolOutlineDialog.value = false },
+        )
+    }
+
+    if (diagnosticsDialog) {
+        com.rk.lsp.DiagnosticsDialog(
+            viewModel = viewModel,
+            onDismiss = { GlobalDialogs.diagnosticsDialog.value = false },
+        )
+    }
 
     if (fileSearchDialog && currentDrawerTab is FileTreeTab) {
         FileSearchDialog(

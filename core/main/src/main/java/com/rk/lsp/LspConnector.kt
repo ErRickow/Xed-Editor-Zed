@@ -82,10 +82,12 @@ class LspConnector(
 
             editorTab.registerTask(EditorTab.LSP_CONNECTING_TASK_ID)
 
-            val projectPath = projectFile.getAbsolutePath()
+            val projectPath =
+                if (projectFile is com.rk.file.SshFileObject) projectFile.remotePath else projectFile.getAbsolutePath()
+            val cacheKey = projectFile.getAbsolutePath()
             val fileExt = fileObject.getExtension()
 
-            val project = projectCache.computeIfAbsent(projectPath) { LspProject(projectPath) }
+            val project = projectCache.computeIfAbsent(cacheKey) { LspProject(projectPath) }
 
             val fileType = FileTypeManager.fromFileName(fileObject.getName())
 
@@ -101,9 +103,11 @@ class LspConnector(
                 }
             }
 
+            val editorFilePath =
+                if (fileObject is com.rk.file.SshFileObject) fileObject.remotePath else fileObject.getAbsolutePath()
             lspEditor =
                 withContext(Dispatchers.Main) {
-                    project.getOrCreateEditor(fileObject.getAbsolutePath(), fileType.lspLanguageId).apply {
+                    project.getOrCreateEditor(editorFilePath, fileType.lspLanguageId).apply {
                         this.wrapperLanguage = wrapperLanguage
                         this.editor = codeEditor
                         this.isEnableInlayHint = true
@@ -176,7 +180,20 @@ class LspConnector(
             CustomLanguageServerDefinition(
                 ext = fileExt,
                 serverConnectProvider =
-                    ServerConnectProvider { getConnectionConfig().providerFactory().create(instance) },
+                    ServerConnectProvider {
+                        val baseConfig = getConnectionConfig()
+                        val effectiveConfig =
+                            if (projectFile is com.rk.file.SshFileObject && baseConfig is LspConnectionConfig.Process) {
+                                LspConnectionConfig.SshProcess(
+                                    hostId = projectFile.hostId,
+                                    command = baseConfig.command,
+                                    remoteCwd = projectFile.remotePath,
+                                )
+                            } else {
+                                baseConfig
+                            }
+                        effectiveConfig.providerFactory().create(instance)
+                    },
                 name = serverName,
                 extensionsOverride = supportedExtensions,
                 expectedCapabilitiesOverride = expectedCapabilities,
@@ -431,6 +448,19 @@ class LspConnector(
     ): WorkspaceEdit {
         return lspEditor?.requestRename(newName, position) ?: WorkspaceEdit()
     }
+
+    suspend fun requestDocumentSymbols():
+        List<Either<org.eclipse.lsp4j.SymbolInformation, org.eclipse.lsp4j.DocumentSymbol>> =
+        withContext(Dispatchers.IO) {
+            val editor = lspEditor ?: return@withContext emptyList()
+            val manager = editor.requestManager ?: return@withContext emptyList()
+            val params =
+                org.eclipse.lsp4j.DocumentSymbolParams(
+                    org.eclipse.lsp4j.TextDocumentIdentifier(editor.uri.toUri().toString())
+                )
+            val future = manager.documentSymbol(params) ?: return@withContext emptyList()
+            runCatching { future.get(5_000L, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
+        }
 
     suspend fun setTrace(value: String) {
         lspEditor?.setTrace(value)

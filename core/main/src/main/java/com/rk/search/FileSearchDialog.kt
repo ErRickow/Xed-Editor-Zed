@@ -127,7 +127,10 @@ fun FileSearchDialog(
                         onGo = {
                             rankedResults.firstOrNull()?.first?.let { topMatch ->
                                 onFinish()
-                                onSelect(projectFile, File(topMatch.path).toFileWrapper())
+                                val target =
+                                    com.rk.file.SshFileObject.fromAbsolutePath(topMatch.path, isDir = false)
+                                        ?: File(topMatch.path).toFileWrapper()
+                                onSelect(projectFile, target)
                             }
                         }
                     ),
@@ -209,8 +212,13 @@ fun FileSearchDialog(
                     index,
                     (meta, matchedIndices) ->
                     Box(modifier = Modifier.animateItem()) {
+                        val itemFile =
+                            remember(meta.path) {
+                                com.rk.file.SshFileObject.fromAbsolutePath(meta.path, isDir = false)
+                                    ?: File(meta.path).toFileWrapper()
+                            }
                         SearchItem(
-                            fileObject = File(meta.path).toFileWrapper(),
+                            fileObject = itemFile,
                             projectFile = projectFile,
                             matchedIndices = matchedIndices,
                             isHighlighted = index == 0 && fileSearchQuery.isNotBlank(),

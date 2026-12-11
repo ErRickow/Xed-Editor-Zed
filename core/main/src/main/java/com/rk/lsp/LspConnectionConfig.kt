@@ -49,6 +49,26 @@ sealed interface LspConnectionConfig {
         }
     }
 
+    data class SshProcess(val hostId: String, val command: Array<String>, val remoteCwd: String) : LspConnectionConfig {
+        override fun providerFactory() = ConnectionProviderFactory {
+            SshProcessConnection(hostId, command, remoteCwd, it)
+        }
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (javaClass != other?.javaClass) return false
+            other as SshProcess
+            return hostId == other.hostId && remoteCwd == other.remoteCwd && command.contentEquals(other.command)
+        }
+
+        override fun hashCode(): Int {
+            var result = hostId.hashCode()
+            result = 31 * result + command.contentHashCode()
+            result = 31 * result + remoteCwd.hashCode()
+            return result
+        }
+    }
+
     data class Custom(val provider: ConnectionProviderFactory) : LspConnectionConfig {
         override fun providerFactory() = provider
     }

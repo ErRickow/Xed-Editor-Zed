@@ -13,6 +13,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
@@ -85,6 +86,7 @@ public final class TerminalSession extends TerminalOutput {
     private final String[] mArgs;
     private final String[] mEnv;
     private final Integer mTranscriptRows;
+    private final TerminalStreamBridge mStreamBridge;
 
 
     private static final String LOG_TAG = "TerminalSession";
@@ -96,6 +98,17 @@ public final class TerminalSession extends TerminalOutput {
         this.mEnv = env;
         this.mTranscriptRows = transcriptRows;
         this.mClient = client;
+        this.mStreamBridge = null;
+    }
+
+    public TerminalSession(TerminalStreamBridge streamBridge, Integer transcriptRows, TerminalSessionClient client) {
+        this.mShellPath = null;
+        this.mCwd = null;
+        this.mArgs = null;
+        this.mEnv = null;
+        this.mTranscriptRows = transcriptRows;
+        this.mClient = client;
+        this.mStreamBridge = streamBridge;
     }
 
     /**
@@ -116,7 +129,11 @@ public final class TerminalSession extends TerminalOutput {
         if (mEmulator == null) {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels);
         } else {
-            JNI.setPtyWindowSize(mTerminalFileDescriptor, rows, columns, cellWidthPixels, cellHeightPixels);
+            if (mStreamBridge != null) {
+                mStreamBridge.resize(columns, rows, cellWidthPixels, cellHeightPixels);
+            } else {
+                JNI.setPtyWindowSize(mTerminalFileDescriptor, rows, columns, cellWidthPixels, cellHeightPixels);
+            }
             mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
         }
     }
@@ -134,8 +151,70 @@ public final class TerminalSession extends TerminalOutput {
      * @param columns The number of columns in the terminal window.
      * @param rows    The number of rows in the terminal window.
      */
-    public void initializeEmulator(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
+    public void initializeEmulator(final int columns, final int rows, final int cellWidthPixels, final int cellHeightPixels) {
         mEmulator = new TerminalEmulator(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
+
+        if (mStreamBridge != null) {
+            mShellPid = 1;
+            mClient.setTerminalShellPid(this, mShellPid);
+
+            new Thread("TermSessionBridge[handle=" + mHandle + "]") {
+                @Override
+                public void run() {
+                    try {
+                        mStreamBridge.start(columns, rows, cellWidthPixels, cellHeightPixels);
+                    } catch (Exception e) {
+                        String msg = "SSH connection failed: " + (e.getMessage() != null ? e.getMessage() : e.toString()) + "\r\n";
+                        byte[] errBytes = msg.getBytes(StandardCharsets.UTF_8);
+                        mProcessToTerminalIOQueue.write(errBytes, 0, errBytes.length);
+                        mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
+                        mMainThreadHandler.sendMessage(mMainThreadHandler.obtainMessage(MSG_PROCESS_EXITED, 1));
+                        return;
+                    }
+
+                    final InputStream bridgeIn = mStreamBridge.getInputStream();
+                    final OutputStream bridgeOut = mStreamBridge.getOutputStream();
+
+                    new Thread("TermSessionBridgeReader[handle=" + mHandle + "]") {
+                        @Override
+                        public void run() {
+                            try (InputStream termIn = bridgeIn) {
+                                final byte[] buffer = new byte[4096];
+                                while (true) {
+                                    int read = termIn.read(buffer);
+                                    if (read == -1) return;
+                                    if (!mProcessToTerminalIOQueue.write(buffer, 0, read)) return;
+                                    mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
+                                }
+                            } catch (Exception e) {
+                                // Ignore, just shutting down.
+                            }
+                        }
+                    }.start();
+
+                    new Thread("TermSessionBridgeWriter[handle=" + mHandle + "]") {
+                        @Override
+                        public void run() {
+                            final byte[] buffer = new byte[4096];
+                            try (OutputStream termOut = bridgeOut) {
+                                while (true) {
+                                    int bytesToWrite = mTerminalToProcessIOQueue.read(buffer, true);
+                                    if (bytesToWrite == -1) return;
+                                    termOut.write(buffer, 0, bytesToWrite);
+                                    termOut.flush();
+                                }
+                            } catch (IOException e) {
+                                // Ignore.
+                            }
+                        }
+                    }.start();
+
+                    int processExitCode = mStreamBridge.waitFor();
+                    mMainThreadHandler.sendMessage(mMainThreadHandler.obtainMessage(MSG_PROCESS_EXITED, processExitCode));
+                }
+            }.start();
+            return;
+        }
 
         int[] processId = new int[1];
         mTerminalFileDescriptor = JNI.createSubprocess(mShellPath, mCwd, mArgs, mEnv, processId, rows, columns, cellWidthPixels, cellHeightPixels);
@@ -257,6 +336,12 @@ public final class TerminalSession extends TerminalOutput {
      * Finish this terminal session by sending SIGKILL to the shell.
      */
     public void finishIfRunning() {
+        if (mStreamBridge != null) {
+            if (isRunning()) {
+                mStreamBridge.close();
+            }
+            return;
+        }
         if (isRunning()) {
             try {
                 Os.kill(mShellPid, OsConstants.SIGKILL);
@@ -278,7 +363,11 @@ public final class TerminalSession extends TerminalOutput {
         // Stop the reader and writer threads, and close the I/O streams
         mTerminalToProcessIOQueue.close();
         mProcessToTerminalIOQueue.close();
-        JNI.close(mTerminalFileDescriptor);
+        if (mStreamBridge != null) {
+            mStreamBridge.close();
+        } else {
+            JNI.close(mTerminalFileDescriptor);
+        }
     }
 
     @Override

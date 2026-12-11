@@ -399,7 +399,9 @@ private fun FileTreeActions(viewModel: FileTreeViewModel, onSearchClick: () -> U
 }
 
 fun FileObject.getAppropriateName(): String {
-    return if (getAbsolutePath() == Environment.getExternalStorageDirectory().absolutePath) {
+    return if (this is com.rk.file.SshFileObject) {
+        if (remotePath == "/") resolvedHostLabel() else getName().ifEmpty { resolvedHostLabel() }
+    } else if (getAbsolutePath() == Environment.getExternalStorageDirectory().absolutePath) {
         strings.storage.getString()
     } else if (getAbsolutePath() == application?.filesDir?.parentFile?.absolutePath) {
         strings.private_files.getString()

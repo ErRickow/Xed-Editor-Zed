@@ -23,6 +23,12 @@ enum class ToolCallStatus {
     Interrupted,
 }
 
+enum class EditReviewStatus {
+    Pending,
+    Accepted,
+    Reverted,
+}
+
 data class AiChatMessage(
     val id: Long,
     val role: AiChatRole,
@@ -35,6 +41,8 @@ data class AiChatMessage(
     val toolArgs: String? = null,
     val toolStatus: ToolCallStatus? = null,
     val diff: String? = null,
+    val editPath: String? = null,
+    val editReviewStatus: EditReviewStatus? = null,
     /** The steps a sub-agent produced while running this tool call. */
     val children: List<AiChatMessage> = emptyList(),
 )

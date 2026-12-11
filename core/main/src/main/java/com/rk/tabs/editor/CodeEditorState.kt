@@ -82,9 +82,17 @@ data class CodeEditorState(val initialContent: Content? = null) {
     var selectionLength by androidx.compose.runtime.mutableIntStateOf(0)
     var errorCount by androidx.compose.runtime.mutableIntStateOf(0)
     var warningCount by androidx.compose.runtime.mutableIntStateOf(0)
+    var diagnosticsList by mutableStateOf<List<EditorDiagnosticItem>>(emptyList())
 
     fun updateUndoRedo() {
         canUndo = editor.get()?.canUndo() ?: false
         canRedo = editor.get()?.canRedo() ?: false
     }
 }
+
+data class EditorDiagnosticItem(
+    val line: Int,
+    val column: Int,
+    val severity: Short,
+    val message: String,
+)

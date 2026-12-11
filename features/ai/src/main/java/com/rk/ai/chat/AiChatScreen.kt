@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +55,7 @@ import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -83,6 +85,7 @@ import com.rk.ai.icons.ArrowUpward
 import com.rk.ai.icons.ContentCopy
 import com.rk.ai.model.AiChatMessage
 import com.rk.ai.model.AiChatRole
+import com.rk.ai.model.EditReviewStatus
 import com.rk.ai.model.PendingApproval
 import com.rk.ai.model.PendingQuestion
 import com.rk.ai.model.ToolCallStatus
@@ -203,7 +206,12 @@ fun AiChatScreen(controller: AiChatController, modifier: Modifier = Modifier) {
                 ) {
                     items(messages, key = { it.id }) { message ->
                         when (message.role) {
-                            AiChatRole.Tool -> AiToolStep(message)
+                            AiChatRole.Tool ->
+                                AiToolStep(
+                                    message = message,
+                                    onAcceptEdit = { controller.acceptAcpEdit(message.id) },
+                                    onRevertEdit = { controller.revertAcpEdit(message.id) },
+                                )
                             AiChatRole.User -> UserMessage(message)
                             AiChatRole.Assistant ->
                                 AssistantMessage(
@@ -242,6 +250,13 @@ fun AiChatScreen(controller: AiChatController, modifier: Modifier = Modifier) {
             ApprovalCard(approval = approval, onDecision = controller::approve)
         }
 
+        if (controller.agentBackend == AiSettings.BACKEND_ACP && controller.acpAvailableCommands.isNotEmpty()) {
+            SlashCommandsStrip(
+                commands = controller.acpAvailableCommands,
+                onSelect = { name -> controller.setDraft("/$name ") },
+            )
+        }
+
         Composer(
             value = controller.draft,
             onValueChange = controller::setDraft,
@@ -253,8 +268,42 @@ fun AiChatScreen(controller: AiChatController, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun SlashCommandsStrip(
+    commands: List<com.rk.ai.acp.AcpSlashCommand>,
+    onSelect: (String) -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        commands.forEach { cmd ->
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.clickable { onSelect(cmd.name) },
+            ) {
+                Text(
+                    text = "/${cmd.name}",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AgentBackendBar(controller: AiChatController) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var modeMenuExpanded by remember { mutableStateOf(false) }
+    var modelMenuExpanded by remember { mutableStateOf(false) }
     val acpAgents = remember(menuExpanded) { AcpRegistry.allAgents() }
     val activeAcp =
         remember(controller.activeAcpAgentId, menuExpanded) { AcpRegistry.find(controller.activeAcpAgentId) }
@@ -272,7 +321,7 @@ private fun AgentBackendBar(controller: AiChatController) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Box {
+            Box(modifier = Modifier.weight(1f, fill = false)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -327,10 +376,14 @@ private fun AgentBackendBar(controller: AiChatController) {
                             text = {
                                 Column {
                                     Text("ACP · ${agent.name}", style = MaterialTheme.typography.bodyMedium)
+                                    val hostLabel =
+                                        when (agent.remoteHostId) {
+                                            "local" -> if (agent.runInUbuntu) "Ubuntu" else "Android"
+                                            null -> if (agent.runInUbuntu) "Auto/Ubuntu" else "Auto/Android"
+                                            else -> "SSH"
+                                        }
                                     Text(
-                                        text =
-                                            (listOf(agent.command) + agent.args).joinToString(" ") +
-                                                if (agent.runInUbuntu) " (Ubuntu)" else " (Android)",
+                                        text = "${(listOf(agent.command) + agent.args).joinToString(" ")} ($hostLabel)",
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -355,8 +408,110 @@ private fun AgentBackendBar(controller: AiChatController) {
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (isAcp) {
+                    controller.acpRemoteHostLabel?.let { hostLabel ->
+                        Box(
+                            modifier =
+                                Modifier.clip(RoundedCornerShape(4.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "SSH: $hostLabel",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    if (controller.acpAvailableModes.isNotEmpty()) {
+                        Box {
+                            val activeModeName =
+                                controller.acpAvailableModes.firstOrNull { it.id == controller.acpCurrentModeId }?.name
+                                    ?: controller.acpCurrentModeId
+                                    ?: "Mode"
+                            Text(
+                                text = activeModeName,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier =
+                                    Modifier.clip(RoundedCornerShape(4.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .clickable { modeMenuExpanded = true }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                            DropdownMenu(expanded = modeMenuExpanded, onDismissRequest = { modeMenuExpanded = false }) {
+                                controller.acpAvailableModes.forEach { mode ->
+                                    DropdownMenuItem(
+                                        text = { Text(mode.name) },
+                                        trailingIcon = {
+                                            if (mode.id == controller.acpCurrentModeId) {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            controller.selectAcpMode(mode.id)
+                                            modeMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (controller.acpAvailableModels.isNotEmpty()) {
+                        Box {
+                            val activeModelName =
+                                controller.acpAvailableModels
+                                    .firstOrNull { it.modelId == controller.acpCurrentModelId }
+                                    ?.name ?: controller.acpCurrentModelId ?: "Model"
+                            Text(
+                                text = activeModelName,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier =
+                                    Modifier.clip(RoundedCornerShape(4.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .clickable { modelMenuExpanded = true }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                            DropdownMenu(
+                                expanded = modelMenuExpanded,
+                                onDismissRequest = { modelMenuExpanded = false },
+                            ) {
+                                controller.acpAvailableModels.forEach { model ->
+                                    DropdownMenuItem(
+                                        text = { Text(model.name) },
+                                        trailingIcon = {
+                                            if (model.modelId == controller.acpCurrentModelId) {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            controller.selectAcpModel(model.modelId)
+                                            modelMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     val statusColor =
                         when {
                             controller.acpStatus == "Connected" -> MaterialTheme.colorScheme.greenStatus
@@ -631,7 +786,12 @@ private fun StreamingCursor() {
 }
 
 @Composable
-private fun AiToolStep(message: AiChatMessage, nested: Boolean = false) {
+private fun AiToolStep(
+    message: AiChatMessage,
+    nested: Boolean = false,
+    onAcceptEdit: (() -> Unit)? = null,
+    onRevertEdit: (() -> Unit)? = null,
+) {
     val status = message.toolStatus ?: ToolCallStatus.Running
     // Parsed once per call: the model's raw JSON becomes an action name, a target and labels.
     val view =
@@ -717,6 +877,7 @@ private fun AiToolStep(message: AiChatMessage, nested: Boolean = false) {
                     if (view.arguments.isNotEmpty()) ToolArguments(view.arguments)
                     if (steps.isNotEmpty()) SubAgentSteps(steps)
                     diff?.let { AiDiffView(it) }
+                    EditReviewActions(message, onAcceptEdit, onRevertEdit)
                     result?.let {
                         CodePanel(
                             title =
@@ -731,7 +892,49 @@ private fun AiToolStep(message: AiChatMessage, nested: Boolean = false) {
                 }
             } else if (diff != null) {
                 // Surface the file change without expanding the card.
-                Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) { AiDiffView(diff) }
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+                    AiDiffView(diff)
+                    EditReviewActions(message, onAcceptEdit, onRevertEdit)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditReviewActions(
+    message: AiChatMessage,
+    onAcceptEdit: (() -> Unit)?,
+    onRevertEdit: (() -> Unit)?,
+) {
+    val reviewStatus = message.editReviewStatus ?: return
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when (reviewStatus) {
+            EditReviewStatus.Pending -> {
+                if (onRevertEdit != null) {
+                    TextButton(onClick = onRevertEdit) { Text("Revert", color = MaterialTheme.colorScheme.error) }
+                }
+                if (onAcceptEdit != null) {
+                    TextButton(onClick = onAcceptEdit) { Text("Keep", color = MaterialTheme.colorScheme.greenStatus) }
+                }
+            }
+            EditReviewStatus.Accepted -> {
+                Text(
+                    text = "Kept",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.greenStatus,
+                )
+            }
+            EditReviewStatus.Reverted -> {
+                Text(
+                    text = "Reverted",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

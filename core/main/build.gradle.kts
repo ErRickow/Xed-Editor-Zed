@@ -134,6 +134,7 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.commons.net)
     implementation(libs.okhttp)
+    implementation(libs.jsch)
     implementation(libs.material.motion.compose)
     implementation(libs.nanohttpd)
     implementation(libs.photoview)

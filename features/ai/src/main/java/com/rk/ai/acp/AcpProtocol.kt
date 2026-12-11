@@ -24,12 +24,59 @@ data class AcpAgentConfig(
     val env: Map<String, String> = emptyMap(),
     val runInUbuntu: Boolean = true,
     val isBuiltinPreset: Boolean = false,
+    val remoteHostId: String? = null,
 )
 
 data class AcpInitializeResult(
     val protocolVersion: Int,
     val agentName: String? = null,
     val agentVersion: String? = null,
+)
+
+data class AcpModeOption(
+    val id: String,
+    val name: String,
+    val description: String? = null,
+)
+
+data class AcpModelOption(
+    val modelId: String,
+    val name: String,
+    val description: String? = null,
+)
+
+data class AcpSlashCommand(
+    val name: String,
+    val description: String? = null,
+)
+
+data class AcpSessionInfo(
+    val sessionId: String,
+    val modes: List<AcpModeOption> = emptyList(),
+    val currentModeId: String? = null,
+    val models: List<AcpModelOption> = emptyList(),
+    val currentModelId: String? = null,
+)
+
+data class AcpTerminalCreateRequest(
+    val sessionId: String,
+    val command: String,
+    val args: List<String> = emptyList(),
+    val env: Map<String, String> = emptyMap(),
+    val cwd: String? = null,
+    val outputByteLimit: Int? = null,
+)
+
+data class AcpTerminalOutputResult(
+    val output: String,
+    val truncated: Boolean,
+    val exitCode: Int? = null,
+    val signal: String? = null,
+)
+
+data class AcpTerminalWaitResult(
+    val exitCode: Int? = null,
+    val signal: String? = null,
 )
 
 data class AcpPermissionOption(
@@ -73,6 +120,10 @@ sealed interface AcpSessionUpdate {
     ) : AcpSessionUpdate
 
     data class PlanUpdate(val entries: List<AcpPlanEntry>) : AcpSessionUpdate
+
+    data class AvailableCommandsUpdate(val commands: List<AcpSlashCommand>) : AcpSessionUpdate
+
+    data class CurrentModeUpdate(val currentModeId: String) : AcpSessionUpdate
 }
 
 data class AcpDiffItem(val path: String, val oldText: String?, val newText: String)
@@ -127,13 +178,29 @@ object AcpProtocol {
                 put("readTextFile", true)
                 put("writeTextFile", true)
             }
-            put("terminal", false)
+            put("terminal", true)
         }
     }
 
     fun newSessionParams(cwd: String): JsonObject = buildJsonObject {
         put("cwd", cwd)
         put("mcpServers", buildJsonArray {})
+    }
+
+    fun loadSessionParams(sessionId: String, cwd: String): JsonObject = buildJsonObject {
+        put("sessionId", sessionId)
+        put("cwd", cwd)
+        put("mcpServers", buildJsonArray {})
+    }
+
+    fun setSessionModeParams(sessionId: String, modeId: String): JsonObject = buildJsonObject {
+        put("sessionId", sessionId)
+        put("modeId", modeId)
+    }
+
+    fun setSessionModelParams(sessionId: String, modelId: String): JsonObject = buildJsonObject {
+        put("sessionId", sessionId)
+        put("modelId", modelId)
     }
 
     fun promptParams(sessionId: String, text: String): JsonObject = buildJsonObject {
@@ -165,6 +232,90 @@ object AcpProtocol {
     fun parseNewSessionResult(result: JsonElement): String? {
         val obj = result as? JsonObject ?: return null
         return obj.str("sessionId")
+    }
+
+    fun parseSessionInfo(result: JsonElement, fallbackSessionId: String? = null): AcpSessionInfo? {
+        val obj = result as? JsonObject
+        val sessionId = obj?.str("sessionId") ?: fallbackSessionId ?: return null
+
+        val modesObj = obj?.get("modes") as? JsonObject
+        val currentModeId = modesObj?.str("currentModeId")
+        val modes =
+            (modesObj?.get("availableModes") as? JsonArray)
+                ?.mapNotNull { item ->
+                    val mode = item as? JsonObject ?: return@mapNotNull null
+                    val id = mode.str("id") ?: return@mapNotNull null
+                    val name = mode.str("name") ?: id
+                    AcpModeOption(id = id, name = name, description = mode.str("description"))
+                }
+                .orEmpty()
+
+        val modelsObj = obj?.get("models") as? JsonObject
+        val currentModelId = modelsObj?.str("currentModelId")
+        val models =
+            (modelsObj?.get("availableModels") as? JsonArray)
+                ?.mapNotNull { item ->
+                    val model = item as? JsonObject ?: return@mapNotNull null
+                    val modelId = model.str("modelId") ?: model.str("id") ?: return@mapNotNull null
+                    val name = model.str("name") ?: modelId
+                    AcpModelOption(modelId = modelId, name = name, description = model.str("description"))
+                }
+                .orEmpty()
+
+        return AcpSessionInfo(
+            sessionId = sessionId,
+            modes = modes,
+            currentModeId = currentModeId,
+            models = models,
+            currentModelId = currentModelId,
+        )
+    }
+
+    fun parseTerminalCreateRequest(params: JsonObject): AcpTerminalCreateRequest {
+        val command = params.str("command") ?: throw AcpException("Missing command in terminal/create")
+        val args = (params["args"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        val env = buildMap {
+            when (val envElement = params["env"]) {
+                is JsonArray -> {
+                    envElement.forEach { item ->
+                        val row = item as? JsonObject ?: return@forEach
+                        val name = row.str("name") ?: return@forEach
+                        val value = row.str("value") ?: ""
+                        put(name, value)
+                    }
+                }
+                is JsonObject -> {
+                    envElement.forEach { (key, value) ->
+                        (value as? JsonPrimitive)?.contentOrNull?.let { put(key, it) }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return AcpTerminalCreateRequest(
+            sessionId = params.str("sessionId").orEmpty(),
+            command = command,
+            args = args,
+            env = env,
+            cwd = params.str("cwd")?.takeIf { it.isNotBlank() },
+            outputByteLimit = params.int("outputByteLimit"),
+        )
+    }
+
+    fun buildTerminalOutputResult(result: AcpTerminalOutputResult): JsonObject = buildJsonObject {
+        put("output", result.output)
+        put("truncated", result.truncated)
+        if (result.exitCode != null || result.signal != null) {
+            putJsonObject("exitStatus") {
+                result.exitCode?.let { put("exitCode", it) }
+                result.signal?.let { put("signal", it) }
+            }
+        }
+    }
+
+    fun buildTerminalWaitResult(result: AcpTerminalWaitResult): JsonObject = buildJsonObject {
+        result.exitCode?.let { put("exitCode", it) }
+        result.signal?.let { put("signal", it) }
     }
 
     fun parsePromptResult(result: JsonElement): AcpPromptResult {
@@ -228,6 +379,23 @@ object AcpProtocol {
                         }
                         .orEmpty()
                 AcpSessionUpdate.PlanUpdate(entries)
+            }
+
+            "available_commands_update" -> {
+                val commands =
+                    (update["availableCommands"] as? JsonArray)
+                        ?.mapNotNull { item ->
+                            val row = item as? JsonObject ?: return@mapNotNull null
+                            val name = row.str("name")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                            AcpSlashCommand(name = name, description = row.str("description"))
+                        }
+                        .orEmpty()
+                AcpSessionUpdate.AvailableCommandsUpdate(commands)
+            }
+
+            "current_mode_update" -> {
+                val modeId = update.str("currentModeId") ?: return null
+                AcpSessionUpdate.CurrentModeUpdate(modeId)
             }
 
             else -> null
@@ -339,7 +507,7 @@ object AcpProtocol {
             is JsonArray -> element.toString().takeIf { it != "{}" && it != "[]" }
         }
 
-    private fun formatSimpleDiff(diff: AcpDiffItem): String = buildString {
+    fun formatSimpleDiff(diff: AcpDiffItem): String = buildString {
         appendLine("--- a/${diff.path}")
         appendLine("+++ b/${diff.path}")
         val oldLines = diff.oldText?.lines().orEmpty()

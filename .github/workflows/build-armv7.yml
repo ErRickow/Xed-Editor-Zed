@@ -56,7 +56,7 @@ jobs:
         run: ./gradlew ktfmtCheck --no-daemon
 
       - name: Run unit tests
-        run: ./gradlew :core:main:testDebugUnitTest :features:ai:testDebugUnitTest --no-daemon
+        run: ./gradlew :core:main:testDebugUnitTest :features:ai:testDebugUnitTest :features:git:testDebugUnitTest --no-daemon
 
       - name: Build ARMv7 community release APK
         run: ./gradlew assembleCommunityRelease --no-daemon

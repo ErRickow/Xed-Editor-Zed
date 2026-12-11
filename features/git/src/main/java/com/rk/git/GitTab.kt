@@ -2,6 +2,7 @@ package com.rk.git
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,6 +24,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
@@ -47,6 +50,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipAnchorPosition
@@ -55,6 +59,7 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,15 +69,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rk.activities.main.MainActivity
 import com.rk.activities.main.filesByTab
@@ -87,12 +96,14 @@ import com.rk.drawer.DrawerTab
 import com.rk.drawer.ServiceTab
 import com.rk.feature.FeatureRegistry
 import com.rk.feature.FeatureViewModel
+import com.rk.file.SshFileObject
 import com.rk.file.toFileWrapper
 import com.rk.filetree.FileTreeTab
 import com.rk.icons.Icon
 import com.rk.resources.drawables
 import com.rk.resources.getString
 import com.rk.resources.strings
+import com.rk.theme.gitAdded
 import com.rk.theme.greenStatus
 import com.rk.utils.getUnderlineColor
 import java.io.File
@@ -128,6 +139,7 @@ class GitTab : ServiceTab() {
         var newBranchError by remember { mutableStateOf<String?>(null) }
 
         val currentRoot by viewModel.currentRoot.collectAsStateWithLifecycle()
+        val remoteRoot by viewModel.remoteRoot.collectAsStateWithLifecycle()
         val changeMap by viewModel.changes.collectAsStateWithLifecycle()
         val commitMessages by viewModel.commitMessages.collectAsStateWithLifecycle()
         val amends by viewModel.amends.collectAsStateWithLifecycle()
@@ -137,7 +149,8 @@ class GitTab : ServiceTab() {
         val aheadCount by viewModel.aheadCount.collectAsStateWithLifecycle()
         val behindCount by viewModel.behindCount.collectAsStateWithLifecycle()
 
-        val gitChanges = currentRoot?.absolutePath?.let { changeMap[it] } ?: emptyList()
+        val activeKey = remoteRoot?.getAbsolutePath() ?: currentRoot?.absolutePath
+        val gitChanges = activeKey?.let { changeMap[it] } ?: emptyList()
         val hasCheckedChanges by remember(gitChanges) { derivedStateOf { gitChanges.count { it.isChecked } > 0 } }
 
         val changes by
@@ -163,32 +176,55 @@ class GitTab : ServiceTab() {
         var untrackedExpanded by remember { mutableStateOf(true) }
         var conflictsExpanded by remember { mutableStateOf(true) }
 
-        val commitMessage = currentRoot?.absolutePath?.let { commitMessages[it] } ?: ""
-        val amend = currentRoot?.absolutePath?.let { amends[it] } ?: false
+        val commitMessage = activeKey?.let { commitMessages[it] } ?: ""
+        val amend = activeKey?.let { amends[it] } ?: false
 
         var selectedCommit by remember { mutableStateOf<GitCommit?>(null) }
 
         Column(modifier = Modifier.fillMaxSize()) {
             DrawerToolbar(
                 left = {
-                    TextButton(onClick = { showBranchesMenu = true }, enabled = !isLoading) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.wrapContentWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { showBranchesMenu = true }, enabled = !isLoading) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier.wrapContentWidth(),
                             ) {
-                                Icon(painterResource(drawables.branch), contentDescription = null)
-                                Spacer(Modifier.size(8.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                ) {
+                                    Icon(painterResource(drawables.branch), contentDescription = null)
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(
+                                        currentBranch,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        softWrap = false,
+                                    )
+                                }
+
+                                Spacer(Modifier.size(4.dp))
+                                Icon(painterResource(drawables.chevron_down), contentDescription = null)
+                            }
+                        }
+
+                        if (remoteRoot != null) {
+                            Box(
+                                modifier =
+                                    Modifier.clip(RoundedCornerShape(4.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer)
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
                                 Text(
-                                    currentBranch,
+                                    text = "SSH",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    softWrap = false,
                                 )
                             }
-
-                            Spacer(Modifier.size(4.dp))
-                            Icon(painterResource(drawables.chevron_down), contentDescription = null)
                         }
                     }
 
@@ -338,7 +374,12 @@ class GitTab : ServiceTab() {
 
                                         val mainViewModel = MainActivity.instance?.viewModel ?: return@launch
                                         mainViewModel.editorTabs.filesByTab().forEach { (tab, file) ->
-                                            findGitRoot(file.getAbsolutePath())?.let { tab.refresh() }
+                                            val absPath = file.getAbsolutePath()
+                                            val matchesRemote =
+                                                remoteRoot != null && absPath.startsWith(remoteRoot!!.getAbsolutePath())
+                                            if (matchesRemote || findGitRoot(absPath) != null) {
+                                                tab.refresh()
+                                            }
                                         }
                                     }
                                 },
@@ -903,6 +944,9 @@ class GitTab : ServiceTab() {
         Column(modifier = Modifier.padding(start = 40.dp)) {
             items.forEach { change ->
                 var showRollbackDialog by remember { mutableStateOf(false) }
+                var showActionsDialog by remember { mutableStateOf(false) }
+                var showHunksDialog by remember { mutableStateOf(false) }
+
                 if (showRollbackDialog) {
                     RollbackConfirmDialog(
                         change = change,
@@ -914,7 +958,45 @@ class GitTab : ServiceTab() {
                     )
                 }
 
-                val file = File(change.absolutePath).toFileWrapper()
+                if (showActionsDialog) {
+                    ChangeActionsDialog(
+                        change = change,
+                        onDismiss = { showActionsDialog = false },
+                        onViewDiff = {
+                            showActionsDialog = false
+                            viewModel.getDiff(change) { diff ->
+                                MainActivity.instance
+                                    ?.viewModel
+                                    ?.editorManager
+                                    ?.addPreviewTab(
+                                        title = change.fileName,
+                                        content = diff,
+                                        extension = "diff",
+                                    )
+                                scope.launch { drawerStateRef.get()?.close() }
+                            }
+                        },
+                        onStageHunks = {
+                            showActionsDialog = false
+                            showHunksDialog = true
+                        },
+                        onDiscard = {
+                            showActionsDialog = false
+                            showRollbackDialog = true
+                        },
+                    )
+                }
+
+                if (showHunksDialog) {
+                    HunkStagingDialog(
+                        change = change,
+                        viewModel = viewModel,
+                        onDismiss = { showHunksDialog = false },
+                    )
+                }
+
+                val file =
+                    SshFileObject.fromAbsolutePath(change.absolutePath) ?: File(change.absolutePath).toFileWrapper()
 
                 ChangesFileRow(
                     change = change,
@@ -936,10 +1018,133 @@ class GitTab : ServiceTab() {
                         }
                     },
                 ) {
-                    showRollbackDialog = true
+                    showActionsDialog = true
                 }
             }
         }
+    }
+
+    @Composable
+    private fun ChangeActionsDialog(
+        change: GitChange,
+        onDismiss: () -> Unit,
+        onViewDiff: () -> Unit,
+        onStageHunks: () -> Unit,
+        onDiscard: () -> Unit,
+    ) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(change.fileName) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = change.path,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = onStageHunks, modifier = Modifier.fillMaxWidth()) {
+                        Text("Stage Hunks", modifier = Modifier.fillMaxWidth())
+                    }
+                    TextButton(onClick = onViewDiff, modifier = Modifier.fillMaxWidth()) {
+                        Text("View Full Diff", modifier = Modifier.fillMaxWidth())
+                    }
+                    TextButton(onClick = onDiscard, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = stringResource(strings.discard_changes),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(strings.cancel)) } },
+        )
+    }
+
+    @Composable
+    private fun HunkStagingDialog(
+        change: GitChange,
+        viewModel: GitViewModel,
+        onDismiss: () -> Unit,
+    ) {
+        var hunks by remember(change.absolutePath) { mutableStateOf<List<DiffHunk>?>(null) }
+        var refreshTrigger by remember { mutableIntStateOf(0) }
+        val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+
+        LaunchedEffect(change.absolutePath, refreshTrigger) {
+            viewModel.getFileDiffHunks(change) { loaded -> hunks = loaded }
+        }
+
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Stage Hunks · ${change.fileName}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                val loadedHunks = hunks
+                when {
+                    loadedHunks == null -> Text("Loading diff hunks...")
+                    loadedHunks.isEmpty() -> Text(stringResource(strings.no_changes))
+                    else -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            loadedHunks.forEachIndexed { index, hunk ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = "Hunk #${index + 1}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            TextButton(
+                                                enabled = !isLoading,
+                                                onClick = { viewModel.stageHunk(change, hunk) { refreshTrigger++ } },
+                                            ) {
+                                                Text("Stage Hunk")
+                                            }
+                                        }
+                                        val addedColor = MaterialTheme.colorScheme.gitAdded
+                                        val deletedColor = MaterialTheme.colorScheme.error
+                                        val headerColor = MaterialTheme.colorScheme.primary
+                                        val normalColor = MaterialTheme.colorScheme.onSurface
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                        ) {
+                                            hunk.body.lines().take(60).forEach { line ->
+                                                val color =
+                                                    when {
+                                                        line.startsWith("@@") -> headerColor
+                                                        line.startsWith("+") -> addedColor
+                                                        line.startsWith("-") -> deletedColor
+                                                        else -> normalColor
+                                                    }
+                                                Text(
+                                                    text = line.ifEmpty { " " },
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 11.sp,
+                                                    color = color,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(strings.close)) } },
+        )
     }
 
     @Composable
@@ -984,7 +1189,11 @@ class GitTab : ServiceTab() {
         if (drawerTab !is FileTreeTab) {
             return false
         }
-        val rootDir = File(drawerTab.root.getAbsolutePath())
+        val root = drawerTab.root
+        if (root is SshFileObject) {
+            return RemoteSshGitClient.hasCachedRepo(root) || gitViewModel?.remoteRoot?.value?.hostId == root.hostId
+        }
+        val rootDir = File(root.getAbsolutePath())
 
         return FileRepositoryBuilder().findGitDir(rootDir).gitDir != null
     }

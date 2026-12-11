@@ -6,6 +6,7 @@ import com.rk.DefaultScope
 import com.rk.events.Events
 import com.rk.feature.FeatureRegistry
 import com.rk.file.FileWrapper
+import com.rk.file.SshFileObject
 import com.rk.git.GitViewModel.Companion.LINE_DIFF_DEBOUNCE_MS
 import com.rk.resources.getFilledString
 import com.rk.resources.getString
@@ -73,8 +74,13 @@ class GitViewModel : ViewModel() {
     private val _currentRoot = MutableStateFlow<File?>(null)
     val currentRoot = _currentRoot.asStateFlow()
 
+    private val _remoteRoot = MutableStateFlow<SshFileObject?>(null)
+    val remoteRoot = _remoteRoot.asStateFlow()
+
     private val _currentBranch = MutableStateFlow("")
     val currentBranch = _currentBranch.asStateFlow()
+
+    private val _branches = MutableStateFlow<List<String>>(emptyList())
 
     private val _changes = MutableStateFlow<Map<String, List<GitChange>>>(emptyMap())
     val changes = _changes.asStateFlow()
@@ -103,6 +109,8 @@ class GitViewModel : ViewModel() {
 
     private val lineDiffJobs = mutableMapOf<String, Job>()
 
+    private fun activeRootKey(): String? = _remoteRoot.value?.getAbsolutePath() ?: _currentRoot.value?.absolutePath
+
     fun loadRepository(root: String) {
         logInfo("Loading repository at root: $root")
         try {
@@ -124,14 +132,51 @@ class GitViewModel : ViewModel() {
         }
     }
 
+    fun loadRemoteRepository(sshProjectRoot: SshFileObject) {
+        logInfo("Probing remote Git repository at: ${sshProjectRoot.getAbsolutePath()}")
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val gitRoot = RemoteSshGitClient.findRemoteGitRoot(sshProjectRoot)
+                if (gitRoot == null) {
+                    withContext(Dispatchers.Main) { disposeRepository() }
+                    return@launch
+                }
+                val rootKey = gitRoot.getAbsolutePath()
+                val branch = RemoteSshGitClient.getCurrentBranch(gitRoot.hostId, gitRoot.remotePath)
+                val branchList = RemoteSshGitClient.getBranches(gitRoot.hostId, gitRoot.remotePath)
+                withContext(Dispatchers.Main) {
+                    disposeRepository()
+                    _remoteRoot.value = gitRoot
+                    _currentBranch.value = branch
+                    _branches.value = branchList
+                    _commitHistory.value = null
+                    if (!_amends.value.containsKey(rootKey)) {
+                        _amends.update { it + (rootKey to false) }
+                    }
+                    if (!_commitMessages.value.containsKey(rootKey)) {
+                        _commitMessages.update { it + (rootKey to "") }
+                    }
+                }
+                syncRemoteChanges(gitRoot)
+            } catch (e: Exception) {
+                logError(e)
+            }
+        }
+    }
+
     fun disposeRepository() {
         _currentRoot.value = null
+        _remoteRoot.value = null
         _currentBranch.value = ""
+        _branches.value = emptyList()
         _changes.value = emptyMap()
         _commitHistory.value = null
     }
 
     fun getBranchList(): List<String> {
+        if (_remoteRoot.value != null) {
+            return _branches.value
+        }
         return try {
             Git.open(_currentRoot.value).use { git ->
                 val branches = mutableListOf<String>()
@@ -167,7 +212,7 @@ class GitViewModel : ViewModel() {
 
     fun toggleChange(change: GitChange) {
         _changes.update { map ->
-            val root = _currentRoot.value?.absolutePath ?: return@update map
+            val root = activeRootKey() ?: return@update map
             val list = map[root] ?: return@update map
             map + (root to list.map { if (it.path == change.path) it.copy(isChecked = !it.isChecked) else it })
         }
@@ -175,7 +220,7 @@ class GitViewModel : ViewModel() {
 
     fun addChange(change: GitChange) {
         _changes.update { map ->
-            val root = _currentRoot.value?.absolutePath ?: return@update map
+            val root = activeRootKey() ?: return@update map
             val list = map[root] ?: return@update map
             map + (root to list.map { if (it.path == change.path) it.copy(isChecked = true) else it })
         }
@@ -183,7 +228,7 @@ class GitViewModel : ViewModel() {
 
     fun removeChange(change: GitChange) {
         _changes.update { map ->
-            val root = _currentRoot.value?.absolutePath ?: return@update map
+            val root = activeRootKey() ?: return@update map
             val list = map[root] ?: return@update map
             map + (root to list.map { if (it.path == change.path) it.copy(isChecked = false) else it })
         }
@@ -191,14 +236,14 @@ class GitViewModel : ViewModel() {
 
     fun changeCommitMessage(message: String) {
         _commitMessages.update { map ->
-            val root = _currentRoot.value?.absolutePath ?: return@update map
+            val root = activeRootKey() ?: return@update map
             map + (root to message)
         }
     }
 
     fun toggleAmend(amend: Boolean) {
         _amends.update { map ->
-            val root = _currentRoot.value?.absolutePath ?: return@update map
+            val root = activeRootKey() ?: return@update map
             map + (root to amend)
         }
     }
@@ -295,39 +340,52 @@ class GitViewModel : ViewModel() {
     fun checkout(branchName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                Git.open(currentRoot.value).use { git ->
-                    if (branchName.startsWith("$GIT_ORIGIN/")) {
-                        val localBranchName = branchName.removePrefix("$GIT_ORIGIN/")
-                        val existingBranches = git.branchList().call().map { it.name }
-                        if (BRANCH_PREFIX + localBranchName !in existingBranches) {
-                            git.checkout()
-                                .setCreateBranch(true)
-                                .setName(localBranchName)
-                                .setStartPoint(branchName)
-                                .call()
+                if (remote != null) {
+                    RemoteSshGitClient.checkout(remote.hostId, remote.remotePath, branchName)
+                    val updatedBranch = RemoteSshGitClient.getCurrentBranch(remote.hostId, remote.remotePath)
+                    withContext(Dispatchers.Main) { _currentBranch.value = updatedBranch }
+                    loadHistory()
+                    Events.publish(GitEvent.BranchCheckedOut(root = remote, name = branchName))
+                } else {
+                    Git.open(currentRoot.value).use { git ->
+                        if (branchName.startsWith("$GIT_ORIGIN/")) {
+                            val localBranchName = branchName.removePrefix("$GIT_ORIGIN/")
+                            val existingBranches = git.branchList().call().map { it.name }
+                            if (BRANCH_PREFIX + localBranchName !in existingBranches) {
+                                git.checkout()
+                                    .setCreateBranch(true)
+                                    .setName(localBranchName)
+                                    .setStartPoint(branchName)
+                                    .call()
+                            } else {
+                                git.checkout().setName(localBranchName).call()
+                            }
                         } else {
-                            git.checkout().setName(localBranchName).call()
+                            git.checkout().setName(branchName).call()
                         }
-                    } else {
-                        git.checkout().setName(branchName).call()
+                        withContext(Dispatchers.Main) { _currentBranch.value = git.repository.branch }
                     }
-                    withContext(Dispatchers.Main) { _currentBranch.value = git.repository.branch }
-                }
-                loadHistory()
-                Events.publish(
-                    GitEvent.BranchCheckedOut(
-                        root = FileWrapper(currentRoot.value!!),
-                        name = branchName,
+                    loadHistory()
+                    Events.publish(
+                        GitEvent.BranchCheckedOut(
+                            root = FileWrapper(currentRoot.value!!),
+                            name = branchName,
+                        )
                     )
-                )
+                }
             } catch (e: Exception) {
                 toast(e.message)
             } finally {
                 withContext(Dispatchers.Main) {
                     _isLoading.value = false
                     toast(strings.checkout_complete)
-                    syncChanges(currentRoot.value!!)
+                    if (remote != null) {
+                        syncRemoteChanges(remote)
+                    } else {
+                        currentRoot.value?.let { syncChanges(it) }
+                    }
                 }
             }
         }
@@ -336,39 +394,52 @@ class GitViewModel : ViewModel() {
     fun pull(): Job {
         return viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                Git.open(currentRoot.value).use { git ->
-                    val pullResult =
-                        git.pull()
-                            .setRemote(GIT_ORIGIN)
-                            .setCredentialsProvider(
-                                UsernamePasswordCredentialsProvider(Settings.git_username, Settings.git_password)
-                            )
-                            .call()
-                    if (!pullResult.isSuccessful) {
-                        val errorMessage = buildString {
-                            pullResult.mergeResult?.let { mergeResult ->
-                                append("Merge status: ${mergeResult.mergeStatus}")
-                                if (!mergeResult.mergeStatus.isSuccessful) {
-                                    append(", Conflicts: ${mergeResult.conflicts?.keys?.joinToString() ?: "none"}")
+                if (remote != null) {
+                    RemoteSshGitClient.pull(remote.hostId, remote.remotePath)
+                    loadHistory()
+                    Events.publish(
+                        GitEvent.PullCompleted(
+                            root = remote,
+                            remote = GIT_ORIGIN,
+                            branch = currentBranch.value,
+                        )
+                    )
+                } else {
+                    Git.open(currentRoot.value).use { git ->
+                        val pullResult =
+                            git.pull()
+                                .setRemote(GIT_ORIGIN)
+                                .setCredentialsProvider(
+                                    UsernamePasswordCredentialsProvider(Settings.git_username, Settings.git_password)
+                                )
+                                .call()
+                        if (!pullResult.isSuccessful) {
+                            val errorMessage = buildString {
+                                pullResult.mergeResult?.let { mergeResult ->
+                                    append("Merge status: ${mergeResult.mergeStatus}")
+                                    if (!mergeResult.mergeStatus.isSuccessful) {
+                                        append(", Conflicts: ${mergeResult.conflicts?.keys?.joinToString() ?: "none"}")
+                                    }
+                                }
+                                pullResult.rebaseResult?.let { rebaseResult ->
+                                    if (isNotEmpty()) append("; ")
+                                    append("Rebase status: ${rebaseResult.status}")
                                 }
                             }
-                            pullResult.rebaseResult?.let { rebaseResult ->
-                                if (isNotEmpty()) append("; ")
-                                append("Rebase status: ${rebaseResult.status}")
-                            }
+                            toast(errorMessage)
                         }
-                        toast(errorMessage)
                     }
-                }
-                loadHistory()
-                Events.publish(
-                    GitEvent.PullCompleted(
-                        root = FileWrapper(currentRoot.value!!),
-                        remote = GIT_ORIGIN,
-                        branch = currentBranch.value,
+                    loadHistory()
+                    Events.publish(
+                        GitEvent.PullCompleted(
+                            root = FileWrapper(currentRoot.value!!),
+                            remote = GIT_ORIGIN,
+                            branch = currentBranch.value,
+                        )
                     )
-                )
+                }
             } catch (e: TransportException) {
                 if (
                     e.message?.contains("Auth", true) == true ||
@@ -385,6 +456,11 @@ class GitViewModel : ViewModel() {
                 withContext(Dispatchers.Main) {
                     _isLoading.value = false
                     toast(strings.pull_complete)
+                    if (remote != null) {
+                        syncRemoteChanges(remote)
+                    } else {
+                        currentRoot.value?.let { syncChanges(it) }
+                    }
                 }
             }
         }
@@ -393,32 +469,45 @@ class GitViewModel : ViewModel() {
     fun fetch() {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                Git.open(currentRoot.value).use { git ->
-                    git.fetch()
-                        .setRemote(GIT_ORIGIN)
-                        .setCredentialsProvider(
-                            UsernamePasswordCredentialsProvider(Settings.git_username, Settings.git_password)
+                if (remote != null) {
+                    RemoteSshGitClient.fetch(remote.hostId, remote.remotePath)
+                    loadHistory()
+                    Events.publish(
+                        GitEvent.FetchCompleted(
+                            root = remote,
+                            remote = GIT_ORIGIN,
+                            branch = currentBranch.value,
                         )
-                        .setRecurseSubmodules(
-                            if (Settings.git_recursive_submodules) {
-                                FetchRecurseSubmodulesMode.YES
-                            } else {
-                                FetchRecurseSubmodulesMode.ON_DEMAND
-                            }
-                        )
-                        .setCheckFetchedObjects(true)
-                        .setRemoveDeletedRefs(true)
-                        .call()
-                }
-                loadHistory()
-                Events.publish(
-                    GitEvent.FetchCompleted(
-                        root = FileWrapper(currentRoot.value!!),
-                        remote = GIT_ORIGIN,
-                        branch = currentBranch.value,
                     )
-                )
+                } else {
+                    Git.open(currentRoot.value).use { git ->
+                        git.fetch()
+                            .setRemote(GIT_ORIGIN)
+                            .setCredentialsProvider(
+                                UsernamePasswordCredentialsProvider(Settings.git_username, Settings.git_password)
+                            )
+                            .setRecurseSubmodules(
+                                if (Settings.git_recursive_submodules) {
+                                    FetchRecurseSubmodulesMode.YES
+                                } else {
+                                    FetchRecurseSubmodulesMode.ON_DEMAND
+                                }
+                            )
+                            .setCheckFetchedObjects(true)
+                            .setRemoveDeletedRefs(true)
+                            .call()
+                    }
+                    loadHistory()
+                    Events.publish(
+                        GitEvent.FetchCompleted(
+                            root = FileWrapper(currentRoot.value!!),
+                            remote = GIT_ORIGIN,
+                            branch = currentBranch.value,
+                        )
+                    )
+                }
             } catch (e: TransportException) {
                 if (
                     e.message?.contains("Auth", true) == true ||
@@ -435,7 +524,49 @@ class GitViewModel : ViewModel() {
                 withContext(Dispatchers.Main) {
                     _isLoading.value = false
                     toast(strings.fetch_complete)
+                    if (remote != null) {
+                        syncRemoteChanges(remote)
+                    } else {
+                        currentRoot.value?.let { syncChanges(it) }
+                    }
                 }
+            }
+        }
+    }
+
+    fun syncRemoteChanges(root: SshFileObject): Job {
+        return viewModelScope.launch(Dispatchers.IO) {
+            if (!FeatureRegistry.isEnabled("enable_git")) return@launch
+
+            withContext(Dispatchers.Main) { _isLoading.value = true }
+            try {
+                val newChanges = RemoteSshGitClient.getStatus(root.hostId, root.remotePath)
+                val branch = RemoteSshGitClient.getCurrentBranch(root.hostId, root.remotePath)
+                val branchList = RemoteSshGitClient.getBranches(root.hostId, root.remotePath)
+
+                val rootKey = root.getAbsolutePath()
+                val oldChanges = _changes.value[rootKey]
+                val mergedChanges =
+                    if (oldChanges != null) {
+                        val oldMap = oldChanges.associateBy { it.path }
+                        newChanges.map { newChange ->
+                            oldMap[newChange.path]?.let { newChange.copy(isChecked = it.isChecked) } ?: newChange
+                        }
+                    } else {
+                        newChanges
+                    }
+
+                withContext(Dispatchers.Main) {
+                    _currentBranch.value = branch
+                    _branches.value = branchList
+                    _changes.update { map -> map + (rootKey to mergedChanges) }
+                }
+                updateAheadBehindCounts()
+                Events.publish(GitEvent.WorkingTreeUpdated(root, mergedChanges))
+            } catch (e: Exception) {
+                toast(e.message)
+            } finally {
+                withContext(Dispatchers.Main) { _isLoading.value = false }
             }
         }
     }
@@ -443,6 +574,12 @@ class GitViewModel : ViewModel() {
     fun syncChanges(root: String): Job {
         return viewModelScope.launch {
             if (!FeatureRegistry.isEnabled("enable_git")) return@launch
+
+            val remote = _remoteRoot.value
+            if (remote != null && root.startsWith(remote.getAbsolutePath())) {
+                syncRemoteChanges(remote)
+                return@launch
+            }
 
             val gitRoot = currentRoot.value ?: return@launch
             if (root.startsWith(gitRoot.absolutePath)) {
@@ -507,72 +644,91 @@ class GitViewModel : ViewModel() {
     }
 
     fun commit(): Job {
-        logInfo("Committing changes in repository: ${currentRoot.value}")
+        logInfo("Committing changes in repository: ${activeRootKey()}")
         return viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                val currentRoot = currentRoot.value!!
-                val message = _commitMessages.value[currentRoot.absolutePath]
-                val amend = _amends.value[currentRoot.absolutePath] ?: false
+                if (remote != null) {
+                    val rootKey = remote.getAbsolutePath()
+                    val message = _commitMessages.value[rootKey].orEmpty()
+                    val amend = _amends.value[rootKey] ?: false
+                    val checkedChanges = (_changes.value[rootKey] ?: emptyList()).filter { it.isChecked }
+                    RemoteSshGitClient.commit(remote.hostId, remote.remotePath, checkedChanges, message, amend)
+                    toast(strings.commit_complete)
+                    if (amend) {
+                        Events.publish(GitEvent.CommitAmended(root = remote, message = message))
+                    } else {
+                        Events.publish(GitEvent.CommitCreated(root = remote, message = message))
+                    }
+                } else {
+                    val currentRoot = currentRoot.value!!
+                    val message = _commitMessages.value[currentRoot.absolutePath]
+                    val amend = _amends.value[currentRoot.absolutePath] ?: false
 
-                Git.open(currentRoot).use { git ->
-                    (_changes.value[currentRoot.absolutePath] ?: emptyList())
-                        .filter { it.isChecked }
-                        .forEach { change ->
-                            when (change.type) {
-                                ChangeType.ADDED -> git.add().addFilepattern(change.path).call()
-                                ChangeType.UNTRACKED -> git.add().addFilepattern(change.path).call()
-                                ChangeType.MODIFIED -> git.add().addFilepattern(change.path).call()
-                                ChangeType.DELETED -> git.rm().addFilepattern(change.path).call()
-                                else -> {}
+                    Git.open(currentRoot).use { git ->
+                        (_changes.value[currentRoot.absolutePath] ?: emptyList())
+                            .filter { it.isChecked }
+                            .forEach { change ->
+                                when (change.type) {
+                                    ChangeType.ADDED -> git.add().addFilepattern(change.path).call()
+                                    ChangeType.UNTRACKED -> git.add().addFilepattern(change.path).call()
+                                    ChangeType.MODIFIED -> git.add().addFilepattern(change.path).call()
+                                    ChangeType.DELETED -> git.rm().addFilepattern(change.path).call()
+                                    else -> {}
+                                }
                             }
-                        }
-                    val commitCmd =
-                        git.commit()
-                            .setAuthor(Settings.git_name, Settings.git_email)
-                            .setCommitter(Settings.git_name, Settings.git_email)
-                            .setMessage(message)
-                            .setAmend(amend)
+                        val commitCmd =
+                            git.commit()
+                                .setAuthor(Settings.git_name, Settings.git_email)
+                                .setCommitter(Settings.git_name, Settings.git_email)
+                                .setMessage(message)
+                                .setAmend(amend)
 
-                    if (Settings.git_commit_signing) {
-                        if (Settings.git_gpg_key.isBlank()) {
-                            toast(strings.gpg_key_missing)
-                            return@launch
+                        if (Settings.git_commit_signing) {
+                            if (Settings.git_gpg_key.isBlank()) {
+                                toast(strings.gpg_key_missing)
+                                return@launch
+                            }
+                            commitCmd.setSign(true)
+                            commitCmd.setSigningKey(Settings.git_gpg_key)
+                            commitCmd.setGpgSigner(BouncyCastleGpgSigner())
+                            commitCmd.setCredentialsProvider(
+                                UsernamePasswordCredentialsProvider("", Settings.git_gpg_passphrase)
+                            )
+                        } else {
+                            commitCmd.setSign(false)
                         }
-                        commitCmd.setSign(true)
-                        commitCmd.setSigningKey(Settings.git_gpg_key)
-                        commitCmd.setGpgSigner(BouncyCastleGpgSigner())
-                        commitCmd.setCredentialsProvider(
-                            UsernamePasswordCredentialsProvider("", Settings.git_gpg_passphrase)
+
+                        commitCmd.call()
+                        toast(strings.commit_complete)
+                    }
+                    if (amend) {
+                        Events.publish(
+                            GitEvent.CommitAmended(
+                                root = FileWrapper(currentRoot),
+                                message = message.orEmpty(),
+                            )
                         )
                     } else {
-                        commitCmd.setSign(false)
+                        Events.publish(
+                            GitEvent.CommitCreated(
+                                root = FileWrapper(currentRoot),
+                                message = message.orEmpty(),
+                            )
+                        )
                     }
-
-                    commitCmd.call()
-                    toast(strings.commit_complete)
-                }
-                if (amend) {
-                    Events.publish(
-                        GitEvent.CommitAmended(
-                            root = FileWrapper(currentRoot),
-                            message = message.orEmpty(),
-                        )
-                    )
-                } else {
-                    Events.publish(
-                        GitEvent.CommitCreated(
-                            root = FileWrapper(currentRoot),
-                            message = message.orEmpty(),
-                        )
-                    )
                 }
             } catch (e: Exception) {
                 toast(e.message)
             } finally {
                 withContext(Dispatchers.Main) {
                     _isLoading.value = false
-                    syncChanges(currentRoot.value!!)
+                    if (remote != null) {
+                        syncRemoteChanges(remote)
+                    } else {
+                        currentRoot.value?.let { syncChanges(it) }
+                    }
                 }
             }
         }
@@ -581,46 +737,62 @@ class GitViewModel : ViewModel() {
     fun push(force: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                Git.open(currentRoot.value).use { git ->
-                    val pushResults =
-                        git.push()
-                            .setRemote(GIT_ORIGIN)
-                            .setCredentialsProvider(
-                                UsernamePasswordCredentialsProvider(Settings.git_username, Settings.git_password)
-                            )
-                            .setForce(force)
-                            .call()
-                    val errorMessage = buildString {
-                        for (result in pushResults) {
-                            for (update in result.remoteUpdates) {
-                                val ref = update.remoteName
-                                val status = update.status
-                                if (
-                                    status != RemoteRefUpdate.Status.OK && status != RemoteRefUpdate.Status.UP_TO_DATE
-                                ) {
-                                    if (isNotEmpty()) append("; ")
-                                    append("$ref: $status")
-                                    update.message?.let { append(" ($it)") }
+                if (remote != null) {
+                    RemoteSshGitClient.push(remote.hostId, remote.remotePath, force)
+                    toast(strings.push_complete)
+                    updateAheadBehindCounts()
+                    Events.publish(
+                        GitEvent.PushCompleted(
+                            root = remote,
+                            remote = GIT_ORIGIN,
+                            branch = currentBranch.value,
+                            force = force,
+                        )
+                    )
+                } else {
+                    Git.open(currentRoot.value).use { git ->
+                        val pushResults =
+                            git.push()
+                                .setRemote(GIT_ORIGIN)
+                                .setCredentialsProvider(
+                                    UsernamePasswordCredentialsProvider(Settings.git_username, Settings.git_password)
+                                )
+                                .setForce(force)
+                                .call()
+                        val errorMessage = buildString {
+                            for (result in pushResults) {
+                                for (update in result.remoteUpdates) {
+                                    val ref = update.remoteName
+                                    val status = update.status
+                                    if (
+                                        status != RemoteRefUpdate.Status.OK &&
+                                            status != RemoteRefUpdate.Status.UP_TO_DATE
+                                    ) {
+                                        if (isNotEmpty()) append("; ")
+                                        append("$ref: $status")
+                                        update.message?.let { append(" ($it)") }
+                                    }
                                 }
                             }
                         }
+                        if (errorMessage.isNotEmpty()) {
+                            toast(errorMessage)
+                        } else {
+                            toast(strings.push_complete)
+                        }
                     }
-                    if (errorMessage.isNotEmpty()) {
-                        toast(errorMessage)
-                    } else {
-                        toast(strings.push_complete)
-                    }
-                }
-                updateAheadBehindCounts()
-                Events.publish(
-                    GitEvent.PushCompleted(
-                        root = FileWrapper(currentRoot.value!!),
-                        remote = GIT_ORIGIN,
-                        branch = currentBranch.value,
-                        force = force,
+                    updateAheadBehindCounts()
+                    Events.publish(
+                        GitEvent.PushCompleted(
+                            root = FileWrapper(currentRoot.value!!),
+                            remote = GIT_ORIGIN,
+                            branch = currentBranch.value,
+                            force = force,
+                        )
                     )
-                )
+                }
             } catch (e: TransportException) {
                 if (
                     e.message?.contains("Auth", true) == true ||
@@ -642,21 +814,26 @@ class GitViewModel : ViewModel() {
     fun discard(change: GitChange) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                val root = currentRoot.value
-                Git.open(root).use { git ->
-                    when (change.type) {
-                        ChangeType.MODIFIED,
-                        ChangeType.DELETED,
-                        ChangeType.RENAMED,
-                        ChangeType.CONFLICTING -> {
-                            git.checkout().addPath(change.path).call()
-                        }
-                        ChangeType.ADDED -> {
-                            git.rm().addFilepattern(change.path).call()
-                        }
-                        ChangeType.UNTRACKED -> {
-                            File(change.absolutePath).delete()
+                if (remote != null) {
+                    RemoteSshGitClient.discard(remote.hostId, remote.remotePath, change)
+                } else {
+                    val root = currentRoot.value
+                    Git.open(root).use { git ->
+                        when (change.type) {
+                            ChangeType.MODIFIED,
+                            ChangeType.DELETED,
+                            ChangeType.RENAMED,
+                            ChangeType.CONFLICTING -> {
+                                git.checkout().addPath(change.path).call()
+                            }
+                            ChangeType.ADDED -> {
+                                git.rm().addFilepattern(change.path).call()
+                            }
+                            ChangeType.UNTRACKED -> {
+                                File(change.absolutePath).delete()
+                            }
                         }
                     }
                 }
@@ -665,7 +842,11 @@ class GitViewModel : ViewModel() {
             } finally {
                 withContext(Dispatchers.Main) {
                     _isLoading.value = false
-                    syncChanges(currentRoot.value!!)
+                    if (remote != null) {
+                        syncRemoteChanges(remote)
+                    } else {
+                        currentRoot.value?.let { syncChanges(it) }
+                    }
                 }
             }
         }
@@ -674,27 +855,33 @@ class GitViewModel : ViewModel() {
     fun getDiff(change: GitChange, commit: GitCommit? = null, onResult: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                val root = currentRoot.value
-                Git.open(root).use { git ->
-                    val repo = git.repository
+                if (remote != null) {
+                    val diff = RemoteSshGitClient.getFileDiff(remote.hostId, remote.remotePath, change, commit?.hash)
+                    withContext(Dispatchers.Main) { onResult(diff.ifBlank { strings.no_changes.getString() }) }
+                } else {
+                    val root = currentRoot.value
+                    Git.open(root).use { git ->
+                        val repo = git.repository
 
-                    ByteArrayOutputStream().use { out ->
-                        DiffFormatter(out).use { formatter ->
-                            formatter.setRepository(repo)
-                            formatter.pathFilter = PathFilter.create(change.path)
+                        ByteArrayOutputStream().use { out ->
+                            DiffFormatter(out).use { formatter ->
+                                formatter.setRepository(repo)
+                                formatter.pathFilter = PathFilter.create(change.path)
 
-                            val (oldTree, newTree) =
-                                if (commit != null) {
-                                    getCommitDiffTrees(repo, commit)
-                                } else {
-                                    getWorkingDiffTrees(repo)
+                                val (oldTree, newTree) =
+                                    if (commit != null) {
+                                        getCommitDiffTrees(repo, commit)
+                                    } else {
+                                        getWorkingDiffTrees(repo)
+                                    }
+
+                                formatter.scan(oldTree, newTree).forEach(formatter::format)
+
+                                withContext(Dispatchers.Main) {
+                                    onResult(out.toString().ifBlank { strings.no_changes.getString() })
                                 }
-
-                            formatter.scan(oldTree, newTree).forEach(formatter::format)
-
-                            withContext(Dispatchers.Main) {
-                                onResult(out.toString().ifBlank { strings.no_changes.getString() })
                             }
                         }
                     }
@@ -703,6 +890,63 @@ class GitViewModel : ViewModel() {
                 toast(e.message)
             } finally {
                 withContext(Dispatchers.Main) { _isLoading.value = false }
+            }
+        }
+    }
+
+    fun getFileDiffHunks(change: GitChange, onResult: (List<DiffHunk>) -> Unit) {
+        getDiff(change) { diff -> onResult(RemoteSshGitClient.splitUnifiedDiffHunks(diff)) }
+    }
+
+    fun stageHunk(change: GitChange, hunk: DiffHunk, onComplete: () -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
+            try {
+                if (remote != null) {
+                    RemoteSshGitClient.stageHunk(remote.hostId, remote.remotePath, hunk.patch)
+                    toast("Hunk staged")
+                } else {
+                    val localRoot = currentRoot.value ?: return@launch
+                    val process = runCatching {
+                        ProcessBuilder("git", "apply", "--cached", "--unidiff-zero", "-")
+                            .directory(localRoot)
+                            .redirectErrorStream(true)
+                            .start()
+                    }
+                        .getOrNull()
+                    if (process != null) {
+                        process.outputStream.bufferedWriter().use { it.write(hunk.patch) }
+                        val output = process.inputStream.bufferedReader().use { it.readText() }
+                        val exit = process.waitFor()
+                        if (exit == 0) {
+                            toast("Hunk staged")
+                        } else {
+                            toast(output.trim().ifBlank { "Failed to stage hunk" })
+                        }
+                    } else {
+                        Git.open(localRoot).use { git ->
+                            if (change.type == ChangeType.DELETED) {
+                                git.rm().addFilepattern(change.path).call()
+                            } else {
+                                git.add().addFilepattern(change.path).call()
+                            }
+                        }
+                        toast("Staged file (git binary unavailable for partial hunk)")
+                    }
+                }
+            } catch (e: Exception) {
+                toast(e.message)
+            } finally {
+                withContext(Dispatchers.Main) {
+                    _isLoading.value = false
+                    if (remote != null) {
+                        syncRemoteChanges(remote)
+                    } else {
+                        currentRoot.value?.let { syncChanges(it) }
+                    }
+                    onComplete()
+                }
             }
         }
     }
@@ -745,36 +989,41 @@ class GitViewModel : ViewModel() {
     fun getChangesForCommit(commit: GitCommit, onResult: (List<GitChange>) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
-
+            val remote = _remoteRoot.value
             try {
-                val root = currentRoot.value
-                Git.open(root).use { git ->
-                    val repo = git.repository
-
-                    val (oldTree, newTree) = getCommitDiffTrees(repo, commit)
-
-                    val entries =
-                        git.diff().setOldTree(oldTree).setNewTree(newTree).setShowNameAndStatusOnly(true).call()
-
-                    val changes = entries.map { entry ->
-                        val (path, type) =
-                            when (entry.changeType) {
-                                DiffEntry.ChangeType.ADD -> entry.newPath to ChangeType.ADDED
-                                DiffEntry.ChangeType.DELETE -> entry.oldPath to ChangeType.DELETED
-                                DiffEntry.ChangeType.RENAME -> entry.newPath to ChangeType.RENAMED
-                                DiffEntry.ChangeType.COPY -> entry.newPath to ChangeType.ADDED
-                                DiffEntry.ChangeType.MODIFY -> entry.newPath to ChangeType.MODIFIED
-                            }
-
-                        GitChange(
-                            path = path,
-                            absolutePath = File(root, path).absolutePath,
-                            type = type,
-                            isChecked = false,
-                        )
-                    }
-
+                if (remote != null) {
+                    val changes = RemoteSshGitClient.getCommitChanges(remote.hostId, remote.remotePath, commit.hash)
                     withContext(Dispatchers.Main) { onResult(changes) }
+                } else {
+                    val root = currentRoot.value
+                    Git.open(root).use { git ->
+                        val repo = git.repository
+
+                        val (oldTree, newTree) = getCommitDiffTrees(repo, commit)
+
+                        val entries =
+                            git.diff().setOldTree(oldTree).setNewTree(newTree).setShowNameAndStatusOnly(true).call()
+
+                        val changes = entries.map { entry ->
+                            val (path, type) =
+                                when (entry.changeType) {
+                                    DiffEntry.ChangeType.ADD -> entry.newPath to ChangeType.ADDED
+                                    DiffEntry.ChangeType.DELETE -> entry.oldPath to ChangeType.DELETED
+                                    DiffEntry.ChangeType.RENAME -> entry.newPath to ChangeType.RENAMED
+                                    DiffEntry.ChangeType.COPY -> entry.newPath to ChangeType.ADDED
+                                    DiffEntry.ChangeType.MODIFY -> entry.newPath to ChangeType.MODIFIED
+                                }
+
+                            GitChange(
+                                path = path,
+                                absolutePath = File(root, path).absolutePath,
+                                type = type,
+                                isChecked = false,
+                            )
+                        }
+
+                        withContext(Dispatchers.Main) { onResult(changes) }
+                    }
                 }
             } catch (e: Exception) {
                 toast(e.message)
@@ -787,28 +1036,49 @@ class GitViewModel : ViewModel() {
     fun checkoutNew(branchName: String, branchBase: String) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                Git.open(currentRoot.value).use { git ->
-                    if (branchBase.startsWith("$GIT_ORIGIN/")) {
-                        git.checkout().setName(branchName).setStartPoint(branchBase).setCreateBranch(true).call()
-                    } else {
-                        git.checkout()
-                            .setName(branchName)
-                            .setStartPoint(BRANCH_PREFIX + branchBase)
-                            .setCreateBranch(true)
-                            .call()
-                    }
+                if (remote != null) {
+                    RemoteSshGitClient.checkoutNew(remote.hostId, remote.remotePath, branchName, branchBase)
                     toast(strings.checkout_complete)
+                    val updatedBranch = RemoteSshGitClient.getCurrentBranch(remote.hostId, remote.remotePath)
+                    withContext(Dispatchers.Main) { _currentBranch.value = updatedBranch }
+                    loadHistory()
+                    Events.publish(GitEvent.BranchCreated(remote, branchName, branchBase))
+                } else {
+                    Git.open(currentRoot.value).use { git ->
+                        if (branchBase.startsWith("$GIT_ORIGIN/")) {
+                            git.checkout().setName(branchName).setStartPoint(branchBase).setCreateBranch(true).call()
+                        } else {
+                            git.checkout()
+                                .setName(branchName)
+                                .setStartPoint(BRANCH_PREFIX + branchBase)
+                                .setCreateBranch(true)
+                                .call()
+                        }
+                        toast(strings.checkout_complete)
+                    }
+                    loadHistory()
+                    Events.publish(GitEvent.BranchCreated(FileWrapper(currentRoot.value!!), branchName, branchBase))
                 }
-                loadHistory()
-                Events.publish(GitEvent.BranchCreated(FileWrapper(currentRoot.value!!), branchName, branchBase))
             } catch (e: Exception) {
                 toast(e.message)
             } finally {
-                withContext(Dispatchers.Main) {
-                    _isLoading.value = false
-                    _currentBranch.value = Git.open(currentRoot.value).currentHead()
-                    syncChanges(currentRoot.value!!)
+                if (remote != null) {
+                    val branch = RemoteSshGitClient.getCurrentBranch(remote.hostId, remote.remotePath)
+                    withContext(Dispatchers.Main) {
+                        _isLoading.value = false
+                        _currentBranch.value = branch
+                        syncRemoteChanges(remote)
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        _isLoading.value = false
+                        currentRoot.value?.let { root ->
+                            _currentBranch.value = Git.open(root).use { it.currentHead() }
+                            syncChanges(root)
+                        }
+                    }
                 }
             }
         }
@@ -817,18 +1087,29 @@ class GitViewModel : ViewModel() {
     fun deleteBranch(branchName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                Git.open(currentRoot.value).use { git ->
-                    git.branchDelete().setBranchNames(branchName).setForce(true).call()
+                if (remote != null) {
+                    RemoteSshGitClient.deleteBranch(remote.hostId, remote.remotePath, branchName)
                     toast(strings.delete_complete)
+                    Events.publish(GitEvent.BranchDeleted(remote, branchName))
+                } else {
+                    Git.open(currentRoot.value).use { git ->
+                        git.branchDelete().setBranchNames(branchName).setForce(true).call()
+                        toast(strings.delete_complete)
+                    }
+                    Events.publish(GitEvent.BranchDeleted(FileWrapper(currentRoot.value!!), branchName))
                 }
-                Events.publish(GitEvent.BranchDeleted(FileWrapper(currentRoot.value!!), branchName))
             } catch (e: Exception) {
                 toast(e.message)
             } finally {
                 withContext(Dispatchers.Main) {
                     _isLoading.value = false
-                    syncChanges(currentRoot.value!!)
+                    if (remote != null) {
+                        syncRemoteChanges(remote)
+                    } else {
+                        currentRoot.value?.let { syncChanges(it) }
+                    }
                 }
             }
         }
@@ -837,19 +1118,37 @@ class GitViewModel : ViewModel() {
     fun renameBranch(oldName: String, newName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                Git.open(currentRoot.value).use { git ->
-                    git.branchRename().setOldName(oldName).setNewName(newName).call()
+                if (remote != null) {
+                    RemoteSshGitClient.renameBranch(remote.hostId, remote.remotePath, oldName, newName)
                     toast(strings.rename_complete)
+                    Events.publish(GitEvent.BranchRenamed(remote, oldName, newName))
+                } else {
+                    Git.open(currentRoot.value).use { git ->
+                        git.branchRename().setOldName(oldName).setNewName(newName).call()
+                        toast(strings.rename_complete)
+                    }
+                    Events.publish(GitEvent.BranchRenamed(FileWrapper(currentRoot.value!!), oldName, newName))
                 }
-                Events.publish(GitEvent.BranchRenamed(FileWrapper(currentRoot.value!!), oldName, newName))
             } catch (e: Exception) {
                 toast(e.message)
             } finally {
-                withContext(Dispatchers.Main) {
-                    _isLoading.value = false
-                    _currentBranch.value = Git.open(currentRoot.value).currentHead()
-                    syncChanges(currentRoot.value!!)
+                if (remote != null) {
+                    val branch = RemoteSshGitClient.getCurrentBranch(remote.hostId, remote.remotePath)
+                    withContext(Dispatchers.Main) {
+                        _isLoading.value = false
+                        _currentBranch.value = branch
+                        syncRemoteChanges(remote)
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        _isLoading.value = false
+                        currentRoot.value?.let { root ->
+                            _currentBranch.value = Git.open(root).use { it.currentHead() }
+                            syncChanges(root)
+                        }
+                    }
                 }
             }
         }
@@ -858,25 +1157,37 @@ class GitViewModel : ViewModel() {
     fun merge(branchName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                Git.open(currentRoot.value).use { git ->
-                    val result = git.merge().include(git.repository.resolve(branchName)).call()
-                    if (result.mergeStatus.isSuccessful) {
-                        toast(strings.merge_complete)
-                        Events.publish(
-                            GitEvent.Merged(FileWrapper(currentRoot.value!!), currentBranch.value, branchName)
-                        )
-                    } else {
-                        toast("Merge failed: ${result.mergeStatus}")
+                if (remote != null) {
+                    RemoteSshGitClient.merge(remote.hostId, remote.remotePath, branchName)
+                    toast(strings.merge_complete)
+                    Events.publish(GitEvent.Merged(remote, currentBranch.value, branchName))
+                    loadHistory()
+                } else {
+                    Git.open(currentRoot.value).use { git ->
+                        val result = git.merge().include(git.repository.resolve(branchName)).call()
+                        if (result.mergeStatus.isSuccessful) {
+                            toast(strings.merge_complete)
+                            Events.publish(
+                                GitEvent.Merged(FileWrapper(currentRoot.value!!), currentBranch.value, branchName)
+                            )
+                        } else {
+                            toast("Merge failed: ${result.mergeStatus}")
+                        }
                     }
+                    loadHistory()
                 }
-                loadHistory()
             } catch (e: Exception) {
                 toast(e.message)
             } finally {
                 withContext(Dispatchers.Main) {
                     _isLoading.value = false
-                    syncChanges(currentRoot.value!!)
+                    if (remote != null) {
+                        syncRemoteChanges(remote)
+                    } else {
+                        currentRoot.value?.let { syncChanges(it) }
+                    }
                 }
             }
         }
@@ -885,32 +1196,46 @@ class GitViewModel : ViewModel() {
     fun rebase(branchName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
+            val remote = _remoteRoot.value
             try {
-                Git.open(currentRoot.value).use { git ->
-                    val result = git.rebase().setUpstream(branchName).call()
-                    if (result.status.isSuccessful) {
-                        toast(strings.rebase_complete)
-                        Events.publish(
-                            GitEvent.Rebased(FileWrapper(currentRoot.value!!), currentBranch.value, branchName)
-                        )
-                    } else {
-                        toast("Rebase failed: ${result.status}")
+                if (remote != null) {
+                    RemoteSshGitClient.rebase(remote.hostId, remote.remotePath, branchName)
+                    toast(strings.rebase_complete)
+                    Events.publish(GitEvent.Rebased(remote, currentBranch.value, branchName))
+                    loadHistory()
+                } else {
+                    Git.open(currentRoot.value).use { git ->
+                        val result = git.rebase().setUpstream(branchName).call()
+                        if (result.status.isSuccessful) {
+                            toast(strings.rebase_complete)
+                            Events.publish(
+                                GitEvent.Rebased(FileWrapper(currentRoot.value!!), currentBranch.value, branchName)
+                            )
+                        } else {
+                            toast("Rebase failed: ${result.status}")
+                        }
                     }
+                    loadHistory()
                 }
-                loadHistory()
             } catch (e: Exception) {
                 toast(e.message)
             } finally {
                 withContext(Dispatchers.Main) {
                     _isLoading.value = false
-                    syncChanges(currentRoot.value!!)
+                    if (remote != null) {
+                        syncRemoteChanges(remote)
+                    } else {
+                        currentRoot.value?.let { syncChanges(it) }
+                    }
                 }
             }
         }
     }
 
     fun loadHistory() {
-        val root = currentRoot.value ?: return
+        val remote = _remoteRoot.value
+        val root = currentRoot.value
+        if (remote == null && root == null) return
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _isLoading.value = true }
 
@@ -918,32 +1243,36 @@ class GitViewModel : ViewModel() {
                 withContext(Dispatchers.Main) { _commitHistory.value = null }
 
                 val commits =
-                    Git.open(root).use { git ->
-                        val repo = git.repository
-                        PlotWalk(repo).use { walk ->
-                            walk.sort(RevSort.COMMIT_TIME_DESC)
-                            walk.sort(RevSort.TOPO)
+                    if (remote != null) {
+                        RemoteSshGitClient.getCommitHistory(remote.hostId, remote.remotePath)
+                    } else {
+                        Git.open(root!!).use { git ->
+                            val repo = git.repository
+                            PlotWalk(repo).use { walk ->
+                                walk.sort(RevSort.COMMIT_TIME_DESC)
+                                walk.sort(RevSort.TOPO)
 
-                            val headId = repo.resolve(Constants.HEAD) ?: return@use emptyList()
-                            val headCommit = walk.parseCommit(headId)
-                            walk.markStart(headCommit)
+                                val headId = repo.resolve(Constants.HEAD) ?: return@use emptyList()
+                                val headCommit = walk.parseCommit(headId)
+                                walk.markStart(headCommit)
 
-                            val plotCommitList = PlotCommitList<PlotLane>()
-                            plotCommitList.source(walk)
-                            plotCommitList.fillTo(Integer.MAX_VALUE)
+                                val plotCommitList = PlotCommitList<PlotLane>()
+                                plotCommitList.source(walk)
+                                plotCommitList.fillTo(Integer.MAX_VALUE)
 
-                            buildList {
-                                plotCommitList.forEach { plotCommit ->
-                                    add(
-                                        GitCommit(
-                                            hash = plotCommit.name,
-                                            author = plotCommit.authorIdent.name,
-                                            date = plotCommit.commitTime.toLong() * 1000,
-                                            message = plotCommit.shortMessage,
-                                            parentHashes = plotCommit.parents.map { it.name },
-                                            lane = plotCommit.lane?.position ?: 0,
+                                buildList {
+                                    plotCommitList.forEach { plotCommit ->
+                                        add(
+                                            GitCommit(
+                                                hash = plotCommit.name,
+                                                author = plotCommit.authorIdent.name,
+                                                date = plotCommit.commitTime.toLong() * 1000,
+                                                message = plotCommit.shortMessage,
+                                                parentHashes = plotCommit.parents.map { it.name },
+                                                lane = plotCommit.lane?.position ?: 0,
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             }
                         }
@@ -960,10 +1289,21 @@ class GitViewModel : ViewModel() {
     }
 
     fun updateAheadBehindCounts() {
-        val root = currentRoot.value ?: return
+        val remote = _remoteRoot.value
+        val root = currentRoot.value
+        if (remote == null && root == null) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                Git.open(root).use { git ->
+                if (remote != null) {
+                    val (ahead, behind) = RemoteSshGitClient.getAheadBehind(remote.hostId, remote.remotePath)
+                    withContext(Dispatchers.Main) {
+                        _aheadCount.value = ahead
+                        _behindCount.value = behind
+                    }
+                    return@launch
+                }
+
+                Git.open(root!!).use { git ->
                     val repo = git.repository
                     val branch = repo.branch
                     val localRef = repo.findRef(BRANCH_PREFIX + branch)
@@ -1034,21 +1374,29 @@ class GitViewModel : ViewModel() {
                                 return@launch
                             }
 
-                    Git.open(File(gitRoot)).use { git ->
-                        val repo = git.repository
-
-                        val relativePath = change.path
-
-                        val oldText = getHeadRawText(repo, relativePath)
-                        val newText = RawText(bufferText.toByteArray(Charsets.UTF_8))
-                        val diffs = calculateLineDiffs(oldText, newText)
-
-                        withContext(Dispatchers.Main) {
-                            if (diffs.isEmpty()) {
-                                _fileLineDiffs.update { it - absolutePath }
-                            } else {
-                                _fileLineDiffs.update { it + (absolutePath to diffs) }
+                    val remote = _remoteRoot.value
+                    val diffs =
+                        if (gitRoot.startsWith("ssh://") && remote != null) {
+                            val headBytes =
+                                RemoteSshGitClient.getHeadFileContent(remote.hostId, remote.remotePath, change.path)
+                            val oldText = if (headBytes.isEmpty()) RawText.EMPTY_TEXT else RawText(headBytes)
+                            val newText = RawText(bufferText.toByteArray(Charsets.UTF_8))
+                            calculateLineDiffs(oldText, newText)
+                        } else {
+                            Git.open(File(gitRoot)).use { git ->
+                                val repo = git.repository
+                                val relativePath = change.path
+                                val oldText = getHeadRawText(repo, relativePath)
+                                val newText = RawText(bufferText.toByteArray(Charsets.UTF_8))
+                                calculateLineDiffs(oldText, newText)
                             }
+                        }
+
+                    withContext(Dispatchers.Main) {
+                        if (diffs.isEmpty()) {
+                            _fileLineDiffs.update { it - absolutePath }
+                        } else {
+                            _fileLineDiffs.update { it + (absolutePath to diffs) }
                         }
                     }
                 } catch (e: Exception) {

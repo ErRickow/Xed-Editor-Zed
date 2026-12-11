@@ -48,8 +48,11 @@ import com.rk.drawer.DrawerViewModel
 import com.rk.file.FileObject
 import com.rk.file.FileTypeManager
 import com.rk.file.FileWrapper
+import com.rk.file.SshFileObject
 import com.rk.filetree.FileTreeTab
 import com.rk.filetree.getAppropriateName
+import com.rk.remote.SshSessionManager
+import com.rk.remote.SshShellUtils
 import com.rk.resources.drawables
 import com.rk.resources.strings
 import com.rk.tabs.base.Tab
@@ -96,6 +99,7 @@ fun ZedTopBarTitle(viewModel: MainViewModel, modifier: Modifier = Modifier) {
         }
     val hasProjectTree = currentDrawerTab is FileTreeTab
     val activeProject = viewModel.currentProjectRoot ?: (currentDrawerTab as? FileTreeTab)?.root
+    val isSsh = activeProject is SshFileObject
     val label = activeProject?.getAppropriateName() ?: stringResource(strings.app_name)
     val pillShape = RoundedCornerShape(6.dp)
 
@@ -123,6 +127,23 @@ fun ZedTopBarTitle(viewModel: MainViewModel, modifier: Modifier = Modifier) {
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(14.dp),
         )
+        if (isSsh) {
+            Box(
+                modifier =
+                    Modifier.clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = "SSH",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+            }
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
@@ -285,6 +306,10 @@ fun ZedStatusBar(mainViewModel: MainViewModel, drawerViewModel: DrawerViewModel)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier =
+                            Modifier.clip(RoundedCornerShape(4.dp))
+                                .clickable { GlobalDialogs.diagnosticsDialog.value = true }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -410,7 +435,25 @@ fun ZedStatusBar(mainViewModel: MainViewModel, drawerViewModel: DrawerViewModel)
     }
 }
 
-private fun resolveGitBranch(projectRoot: FileObject?, activeFile: FileObject?): String? {
+private suspend fun resolveGitBranch(projectRoot: FileObject?, activeFile: FileObject?): String? {
+    val sshTarget = (activeFile as? SshFileObject) ?: (projectRoot as? SshFileObject)
+    if (sshTarget != null) {
+        val dirPath =
+            if (sshTarget.isDirectory()) sshTarget.remotePath
+            else sshTarget.remotePath.substringBeforeLast('/', "").ifEmpty { "/" }
+        val result =
+            runCatching {
+                SshSessionManager.exec(
+                    sshTarget.hostId,
+                    "git -C ${SshShellUtils.shellQuote(dirPath)} rev-parse --abbrev-ref HEAD 2>/dev/null || " +
+                        "git -C ${SshShellUtils.shellQuote(dirPath)} rev-parse --short HEAD 2>/dev/null",
+                )
+            }
+                .getOrNull() ?: return null
+        if (result.exitCode != 0) return null
+        return result.stdout.trim().lineSequence().firstOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
     val candidatePath =
         (activeFile as? FileWrapper)?.file?.parentFile?.absolutePath
             ?: (projectRoot as? FileWrapper)?.file?.absolutePath
