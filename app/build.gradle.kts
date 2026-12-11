@@ -15,7 +15,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.rk.xededitor"
+        applicationId = "com.errickow.xedzed"
         minSdk = 26
 
         targetSdk = 37
@@ -25,6 +25,8 @@ android {
         versionCode = 115
         versionName = "3.5.2"
         vectorDrawables { useSupportLibrary = true }
+        ndk { abiFilters += listOf("armeabi-v7a") }
+        resValue("string", "app_name", "Xed-Zed")
     }
 
     flavorDimensions += distributionDimension
@@ -80,8 +82,14 @@ android {
                     "/home/rohit/Android/xed-signing/signing.properties"
                 }
 
+            val envKeystoreFile = System.getenv("KEYSTORE_FILE")
             val propertiesFile = File(propertiesFilePath)
-            if (propertiesFile.exists()) {
+            if (!envKeystoreFile.isNullOrBlank() && File(envKeystoreFile).exists()) {
+                storeFile = File(envKeystoreFile)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            } else if (propertiesFile.exists()) {
                 val properties = Properties()
                 properties.load(propertiesFile.inputStream())
                 keyAlias = properties["keyAlias"] as String?
@@ -95,7 +103,11 @@ android {
 
                 storePassword = properties["storePassword"] as String?
             } else {
-                println("Signing properties file not found at $propertiesFilePath")
+                println("Signing properties file not found at $propertiesFilePath; falling back to testkey.keystore")
+                storeFile = file(layout.buildDirectory.dir("../testkey.keystore"))
+                storePassword = "testkey"
+                keyAlias = "testkey"
+                keyPassword = "testkey"
             }
         }
         getByName("debug") {
@@ -121,7 +133,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-DEBUG"
-            resValue("string", "app_name", "Xed-Debug")
+            resValue("string", "app_name", "Xed-Zed Debug")
         }
 
         create("benchmark") {
@@ -130,6 +142,8 @@ android {
             isDebuggable = false
         }
     }
+
+    packaging { jniLibs { excludes += listOf("lib/arm64-v8a/**", "lib/x86/**", "lib/x86_64/**") } }
 }
 
 // Play Store releases are minified; community releases stay unminified so extension work
@@ -156,12 +170,6 @@ dependencies {
     implementation(project(":core:resources"))
     implementation(libs.androidx.appcompat)
     implementation(project(":features:terminal"))
-    implementation(project(":features:store"))
-    implementation(project(":features:runner"))
     implementation(project(":features:git"))
     implementation(project(":features:ai"))
-
-    // The extensions feature module is only bundled in the community distribution.
-    // The playstore build intentionally ships without it due to play store policy
-    "communityImplementation"(project(":features:extensions"))
 }

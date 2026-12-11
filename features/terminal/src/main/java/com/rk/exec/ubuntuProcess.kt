@@ -80,6 +80,7 @@ suspend fun ubuntuProcess(
     root: File = sandboxDir(),
     workingDir: String? = null,
     command: List<String>,
+    extraEnv: Map<String, String> = emptyMap(),
 ): Process =
     withContext(Dispatchers.IO) {
         if (!root.exists()) throw NoSuchFileException(root)
@@ -90,7 +91,12 @@ suspend fun ubuntuProcess(
             tmpDir.mkdirs()
         }
 
-        val linker = if (File("/system/bin/linker64").exists()) "/system/bin/linker64" else "/system/bin/linker"
+        val linker =
+            if (android.os.Process.is64Bit() && File("/system/bin/linker64").exists()) {
+                "/system/bin/linker64"
+            } else {
+                "/system/bin/linker"
+            }
 
         val args =
             mutableListOf<String>().apply {
@@ -139,12 +145,7 @@ suspend fun ubuntuProcess(
                     sandboxHomeDir().absolutePath
                 }
             env["PROMPT_DIRTRIM"] = "2"
-            env["LINKER"] =
-                if (File("/system/bin/linker64").exists()) {
-                    "/system/bin/linker64"
-                } else {
-                    "/system/bin/linker"
-                }
+            env["LINKER"] = linker
             env["NATIVE_LIB_DIR"] = application!!.applicationInfo.nativeLibraryDir
             env["PROOT"] = "${application!!.applicationInfo.nativeLibraryDir}/libproot.so"
             env["PROOT_LOADER"] = "${application!!.applicationInfo.nativeLibraryDir}/libloader.so"
@@ -181,6 +182,8 @@ suspend fun ubuntuProcess(
                 "yes" -> env["SECCOMP"] = "1"
                 "no" -> env["PROOT_NO_SECCOMP"] = "1"
             }
+
+            extraEnv.forEach { (key, value) -> env[key] = value }
         }
 
         return@withContext processBuilder.start()
@@ -192,8 +195,9 @@ suspend fun ubuntuProcess(
     root: File = sandboxDir(),
     workingDir: String? = null,
     vararg command: String,
+    extraEnv: Map<String, String> = emptyMap(),
 ): Process {
-    return ubuntuProcess(excludeMounts, root, workingDir, command.toMutableList())
+    return ubuntuProcess(excludeMounts, root, workingDir, command.toMutableList(), extraEnv)
 }
 
 /** Extension to read all stdout as a single string */

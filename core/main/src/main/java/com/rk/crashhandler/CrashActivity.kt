@@ -246,7 +246,7 @@ class CrashActivity : ComponentActivity() {
             if (!repo.isNullOrEmpty()) {
                 repo.removeSuffix("/")
             } else {
-                "https://github.com/Xed-Editor/Xed-Editor"
+                "https://github.com/ErRickow/Xed-Editor-Zed"
             }
         if (SourceCodeProvider.fromUrl(baseUrl) != SourceCodeProvider.GitHub) {
             context.openUrl(baseUrl)

@@ -1,0 +1,83 @@
+name: Build ARMv7 APK
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-armv7:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK, NDK, and CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36.1" \
+            "platforms;android-37.0" \
+            "build-tools;36.0.0" \
+            "build-tools;37.0.0" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1" \
+            "ndk;29.0.14206865" \
+            "cmake;4.1.2"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure optional release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE }}
+          PROP_B64: ${{ secrets.PROP }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$PROP_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > /tmp/xed.keystore
+            echo "$PROP_B64" | base64 -d > /tmp/signing.properties
+            echo "Using repository release signing secrets."
+          else
+            echo "Release signing secrets not set; Gradle will sign with testkey.keystore."
+          fi
+
+      - name: Check formatting
+        run: ./gradlew ktfmtCheck --no-daemon
+
+      - name: Run unit tests
+        run: ./gradlew :core:main:testDebugUnitTest :features:ai:testDebugUnitTest --no-daemon
+
+      - name: Build ARMv7 community release APK
+        run: ./gradlew assembleCommunityRelease --no-daemon
+
+      - name: Verify APK contains only armeabi-v7a native libraries
+        run: |
+          APK=$(find app/build/outputs/apk/community/release -name '*.apk' | head -n 1)
+          test -f "$APK"
+          unzip -l "$APK" | grep 'lib/'
+          OTHER_ABIS=$(unzip -l "$APK" | grep 'lib/' | grep -v 'lib/armeabi-v7a/' || true)
+          if [ -n "$OTHER_ABIS" ]; then
+            echo "Found unexpected non-armeabi-v7a libraries:"
+            echo "$OTHER_ABIS"
+            exit 1
+          fi
+          SHORT_SHA="${GITHUB_SHA::8}"
+          cp "$APK" "app/build/outputs/apk/community/release/Xed-Zed-armv7-${SHORT_SHA}.apk"
+
+      - name: Upload ARMv7 APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Xed-Zed-armv7
+          path: app/build/outputs/apk/community/release/Xed-Zed-armv7-*.apk
+          if-no-files-found: error

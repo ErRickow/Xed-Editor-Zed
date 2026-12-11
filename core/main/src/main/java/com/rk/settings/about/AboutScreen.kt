@@ -118,7 +118,7 @@ fun AboutScreen() {
 
             LaunchedEffect(Unit) {
                 val client = okHttpClient
-                val url = "https://api.github.com/repos/Xed-Editor/Xed-Editor"
+                val url = "https://api.github.com/repos/ErRickow/Xed-Editor-Zed"
                 val request = Request.Builder().url(url).build()
 
                 withContext(Dispatchers.IO) {
@@ -161,7 +161,7 @@ fun AboutScreen() {
                     )
                 },
                 sideEffect = {
-                    val url = "https://github.com/Xed-Editor/Xed-Editor"
+                    val url = "https://github.com/ErRickow/Xed-Editor-Zed"
                     val intent = Intent(Intent.ACTION_VIEW).apply { data = url.toUri() }
                     context.startActivity(intent)
                 },

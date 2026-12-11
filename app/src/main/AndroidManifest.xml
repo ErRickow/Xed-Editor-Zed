@@ -98,7 +98,7 @@
                 <data
                     android:host="auth"
                     android:pathPrefix="/callback"
-                    android:scheme="xed-editor" />
+                    android:scheme="xed-zed" />
             </intent-filter>
         </activity>
 

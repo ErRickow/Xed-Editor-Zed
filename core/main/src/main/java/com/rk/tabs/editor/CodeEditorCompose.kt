@@ -211,11 +211,21 @@ fun Editor.registerXedEvents(
         }
     }
 
-    if (file != null) {
-        subscribeAlways(PublishDiagnosticsEvent::class.java) { event ->
-            val viewModel = fileTreeViewModel.get()
-            val diagnostics = event.newDiagnosticsEvent
+    subscribeAlways(PublishDiagnosticsEvent::class.java) { event ->
+        val diagnostics = event.newDiagnosticsEvent
+        var errors = 0
+        var warnings = 0
+        for (diagnostic in diagnostics) {
+            when (diagnostic.severity) {
+                io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion.SEVERITY_ERROR -> errors++
+                io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion.SEVERITY_WARNING -> warnings++
+            }
+        }
+        editorTab.editorState.errorCount = errors
+        editorTab.editorState.warningCount = warnings
 
+        if (file != null) {
+            val viewModel = fileTreeViewModel.get()
             val highestSeverity = diagnostics.maxOfOrNull { it.severity.toInt() }
 
             if (highestSeverity != null) {
@@ -224,6 +234,12 @@ fun Editor.registerXedEvents(
                 viewModel?.undiagnoseNode(file)
             }
         }
+    }
+
+    subscribeAlways(io.github.rosemoe.sora.event.SelectionChangeEvent::class.java) { event ->
+        editorTab.editorState.cursorLine = event.left.line + 1
+        editorTab.editorState.cursorColumn = event.left.column + 1
+        editorTab.editorState.selectionLength = (event.right.index - event.left.index).coerceAtLeast(0)
     }
 
     subscribeAlways(ContentChangeEvent::class.java) {
@@ -280,16 +296,19 @@ fun Editor.registerXedEvents(
         val shouldBeIntercepted =
             event.isCtrlPressed &&
                 (keyCode == KeyEvent.KEYCODE_A ||
+                    keyCode == KeyEvent.KEYCODE_B ||
                     keyCode == KeyEvent.KEYCODE_C ||
                     keyCode == KeyEvent.KEYCODE_X ||
                     keyCode == KeyEvent.KEYCODE_V ||
                     keyCode == KeyEvent.KEYCODE_U ||
                     keyCode == KeyEvent.KEYCODE_R ||
                     keyCode == KeyEvent.KEYCODE_D ||
+                    keyCode == KeyEvent.KEYCODE_P ||
                     keyCode == KeyEvent.KEYCODE_W ||
                     keyCode == KeyEvent.KEYCODE_Y ||
                     keyCode == KeyEvent.KEYCODE_Z ||
-                    keyCode == KeyEvent.KEYCODE_J)
+                    keyCode == KeyEvent.KEYCODE_J ||
+                    keyCode == KeyEvent.KEYCODE_COMMA)
         if (shouldBeIntercepted) event.markAsConsumed()
 
         val wasHandled = KeybindingsManager.handleEditorEvent(event, MainActivity.instance!!)

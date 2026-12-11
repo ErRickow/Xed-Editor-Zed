@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rk.activities.main.MainViewModel
 import com.rk.components.GlobalToolbarActions
@@ -41,41 +42,52 @@ fun XedTopBar(
     val showTopBar by viewModel.showTopBar.collectAsStateWithLifecycle()
 
     AnimatedVisibility(visible = showTopBar, enter = expandVertically(), exit = shrinkVertically()) {
-        TopAppBar(
-            windowInsets = if (fullScreen) WindowInsets() else TopAppBarDefaults.windowInsets,
-            modifier =
-                Modifier.pointerInput(Unit) {
-                    detectVerticalDragGestures(
-                        onVerticalDrag = { _, dragAmount -> onDrag(dragAmount) },
-                        onDragEnd = { onDragEnd() },
-                        onDragCancel = { onDragEnd() },
-                    )
-                },
-            title = {},
-            navigationIcon = {
-                if (!isPermanentDrawer) {
-                    IconButton(
-                        onClick = {
-                            scope.launch { if (drawerState.isClosed) drawerState.open() else drawerState.close() }
+        androidx.compose.foundation.layout.Column {
+            TopAppBar(
+                windowInsets = if (fullScreen) WindowInsets() else TopAppBarDefaults.windowInsets,
+                colors =
+                    TopAppBarDefaults.topAppBarColors(
+                        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainer
+                    ),
+                modifier =
+                    Modifier.pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, dragAmount -> onDrag(dragAmount) },
+                            onDragEnd = { onDragEnd() },
+                            onDragCancel = { onDragEnd() },
+                        )
+                    },
+                title = { ZedTopBarTitle(viewModel = viewModel) },
+                navigationIcon = {
+                    if (!isPermanentDrawer) {
+                        IconButton(
+                            onClick = {
+                                scope.launch { if (drawerState.isClosed) drawerState.open() else drawerState.close() }
+                            }
+                        ) {
+                            Icon(Icons.Outlined.Menu, null)
                         }
-                    ) {
-                        Icon(Icons.Outlined.Menu, null)
                     }
-                }
-            },
-            actions = {
-                if (viewModel.visibleTabs.isNotEmpty()) {
-                    val tab = viewModel.visibleTabs.getOrNull(viewModel.visibleCurrentTabIndex)
+                },
+                actions = {
+                    if (viewModel.visibleTabs.isNotEmpty()) {
+                        val tab = viewModel.visibleTabs.getOrNull(viewModel.visibleCurrentTabIndex)
 
-                    if (tab != null) {
-                        tab.apply { Actions() }
-                    } else {
-                        toast(strings.unknown_error)
+                        if (tab != null) {
+                            tab.apply { Actions() }
+                        } else {
+                            toast(strings.unknown_error)
+                        }
                     }
-                }
 
-                GlobalToolbarActions(viewModel)
-            },
-        )
+                    ZedTopBarQuickActions(viewModel = viewModel)
+                    GlobalToolbarActions(viewModel)
+                },
+            )
+            androidx.compose.material3.HorizontalDivider(
+                thickness = 1.dp,
+                color = androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant,
+            )
+        }
     }
 }

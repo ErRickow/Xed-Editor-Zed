@@ -1,6 +1,7 @@
 package com.rk.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -24,15 +25,18 @@ fun XedDialog(
     content: @Composable () -> Unit,
 ) {
     val config = LocalConfiguration.current
+    val shape = RoundedCornerShape(8.dp)
+    val dialogWidth = (config.screenWidthDp * 0.88f).coerceAtMost(600f).dp
 
     Dialog(onDismissRequest = onDismissRequest, properties = dialogProperties) {
         Box(
             modifier =
                 modifier
-                    .padding(horizontal = 16.dp, vertical = 32.dp)
-                    .clip(shape = RoundedCornerShape(16.dp))
-                    .width((config.screenWidthDp / 1.25).dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainer),
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
+                    .width(dialogWidth)
+                    .clip(shape = shape)
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .border(width = 1.dp, color = MaterialTheme.colorScheme.outline, shape = shape),
             contentAlignment = Alignment.Center,
         ) {
             content()

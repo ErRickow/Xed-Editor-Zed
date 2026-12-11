@@ -35,8 +35,6 @@ import com.rk.lsp.servers.XML
 import com.rk.resources.drawables
 import com.rk.resources.getString
 import com.rk.resources.strings
-import com.rk.runner.RunnerManager
-import com.rk.runner.runners.UniversalRunner
 import com.rk.settings.Settings
 import com.rk.settings.SettingsCategory
 import com.rk.settings.SettingsRegistry
@@ -113,9 +111,6 @@ class TerminalFeature : Feature {
 
         routes.forEach { SettingsRegistry.registerRoute(it) }
 
-        // Register UniversalRunner dynamically
-        RunnerManager.addBuiltInRunner(UniversalRunner)
-
         // Register TerminalLauncher handler
         TerminalLauncher.handler = { activity, sandbox, exe, args, id, terminatePreviousSession, workingDir, env ->
             pendingCommand =
@@ -158,7 +153,6 @@ class TerminalFeature : Feature {
         routes.forEach { SettingsRegistry.unregisterRoute(it) }
         routes.clear()
 
-        RunnerManager.removeBuiltInRunner(UniversalRunner)
         TerminalLauncher.handler = null
         SandboxedProcessRegistry.provider = null
         CommandProvider.unregisterCommand(TerminalCommand)

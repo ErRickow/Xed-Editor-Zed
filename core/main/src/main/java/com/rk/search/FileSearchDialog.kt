@@ -1,6 +1,7 @@
 package com.rk.search
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,19 +13,27 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -35,6 +44,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,60 +85,138 @@ fun FileSearchDialog(
     val isIndexingProject = isIndexingMap[projectFile] == true
 
     val editorTab = mainViewModel.currentVisibleTab as? EditorTab
-    val textFieldState =
-        rememberTextFieldState(editorTab?.editorState?.editor?.get()?.getSelectedText() ?: fileSearchQuery)
+    var queryText by remember {
+        mutableStateOf(editorTab?.editorState?.editor?.get()?.getSelectedText() ?: fileSearchQuery)
+    }
 
-    LaunchedEffect(textFieldState.text) { searchViewModel.setFileSearchQuery(textFieldState.text.toString()) }
+    LaunchedEffect(queryText) { searchViewModel.setFileSearchQuery(queryText) }
 
     LaunchedEffect(isIndexingProject, fileSearchQuery) { searchViewModel.launchFileSearch(context, projectFile) }
 
+    val rankedResults by
+        remember(fileSearchResults, fileSearchQuery, projectFile) {
+            derivedStateOf {
+                val rootPrefix = projectFile.getAbsolutePath().trimEnd('/') + "/"
+                val trimmed = fileSearchQuery.trim()
+                if (trimmed.isEmpty()) {
+                    fileSearchResults.map { it to emptyList<Int>() }
+                } else {
+                    fileSearchResults
+                        .mapNotNull { fileMeta ->
+                            val relativePath = fileMeta.path.removePrefix(rootPrefix)
+                            FuzzyMatcher.matchPath(trimmed, relativePath)?.let { match ->
+                                Triple(fileMeta, match.score, match.matchedIndices)
+                            }
+                        }
+                        .sortedByDescending { it.second }
+                        .map { it.first to it.third }
+                }
+            }
+        }
+
     val viewportHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
     XedDialog(onDismissRequest = onFinish, modifier = Modifier.imePadding()) {
-        Column(modifier = Modifier.animateContentSize().height(viewportHeight * 0.8f)) {
+        Column(modifier = Modifier.animateContentSize().height(viewportHeight * 0.78f)) {
             TextField(
-                state = textFieldState,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                keyboardOptions = KeyboardOptions.Default.copy(imeAction = ImeAction.Search),
+                value = queryText,
+                onValueChange = { queryText = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions.Default.copy(imeAction = ImeAction.Go),
+                keyboardActions =
+                    KeyboardActions(
+                        onGo = {
+                            rankedResults.firstOrNull()?.first?.let { topMatch ->
+                                onFinish()
+                                onSelect(projectFile, File(topMatch.path).toFileWrapper())
+                            }
+                        }
+                    ),
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                placeholder = { Text(text = stringResource(strings.enter_name)) },
-                supportingText = {
-                    Text(
-                        text = stringResource(strings.searching_in).fillPlaceholders(projectFile.getAppropriateName()),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
                     )
                 },
+                trailingIcon = {
+                    if (queryText.isNotEmpty()) {
+                        IconButton(onClick = { queryText = "" }, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(strings.close),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                },
+                colors =
+                    TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
+                placeholder = { Text(text = stringResource(strings.enter_name)) },
             )
+
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 16.dp, start = 16.dp, bottom = 0.dp, end = 16.dp),
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(vertical = 6.dp, horizontal = 14.dp),
             ) {
                 if (isIndexingProject || isSearchingFiles) {
-                    CircularProgressIndicator(modifier = Modifier.size(9.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(10.dp), strokeWidth = 2.dp)
                 }
                 val numberFormatter = rememberNumberFormatter()
-                val resultCount by remember { derivedStateOf { numberFormatter.format(fileSearchResults.size) } }
+                val resultCount by remember { derivedStateOf { numberFormatter.format(rankedResults.size) } }
                 Text(
-                    stringResource(
-                            when {
-                                isIndexingProject -> strings.indexing
-                                fileSearchResults.isNotEmpty() -> strings.results
-                                else -> strings.no_results
-                            }
-                        )
-                        .fillPlaceholders(resultCount)
+                    text =
+                        stringResource(
+                                when {
+                                    isIndexingProject -> strings.indexing
+                                    rankedResults.isNotEmpty() -> strings.results
+                                    else -> strings.no_results
+                                }
+                            )
+                            .fillPlaceholders(resultCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = projectFile.getAppropriateName(),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
             LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
-            LazyColumn(modifier = Modifier.padding(vertical = 8.dp)) {
-                items(items = fileSearchResults, key = { it }) { codeLine ->
+            LazyColumn(modifier = Modifier.padding(vertical = 4.dp)) {
+                itemsIndexed(items = rankedResults, key = { _, item -> item.first.path }) {
+                    index,
+                    (meta, matchedIndices) ->
                     Box(modifier = Modifier.animateItem()) {
-                        SearchItem(File(codeLine.path).toFileWrapper(), projectFile, onFinish, onSelect)
+                        SearchItem(
+                            fileObject = File(meta.path).toFileWrapper(),
+                            projectFile = projectFile,
+                            matchedIndices = matchedIndices,
+                            isHighlighted = index == 0 && fileSearchQuery.isNotBlank(),
+                            onDismissRequest = onFinish,
+                            onSelect = onSelect,
+                        )
                     }
                 }
             }
@@ -137,16 +228,60 @@ fun FileSearchDialog(
 fun SearchItem(
     fileObject: FileObject,
     projectFile: FileObject,
+    matchedIndices: List<Int> = emptyList(),
+    isHighlighted: Boolean = false,
     onDismissRequest: () -> Unit,
     onSelect: (FileObject, FileObject) -> Unit,
 ) {
     val isHidden = fileObject.getName().startsWith(".") || fileObject.getAbsolutePath().contains("/.")
     val fileNameColor = getFileColor(fileObject) ?: Color.Unspecified
+    val highlightColor = MaterialTheme.colorScheme.primary
+
+    val rootPrefix = projectFile.getAbsolutePath().trimEnd('/') + "/"
+    val relativePath = fileObject.getAbsolutePath().removePrefix(rootPrefix)
+    val lastSlash = relativePath.lastIndexOf('/')
+    val fileNameStart = if (lastSlash == -1) 0 else lastSlash + 1
+    val fileName = fileObject.getAppropriateName()
+    val relativeDir = if (lastSlash > 0) relativePath.substring(0, lastSlash) else ""
+
+    val highlightedName =
+        remember(fileName, matchedIndices, highlightColor) {
+            val fileMatchedSet =
+                matchedIndices.mapNotNull { index -> (index - fileNameStart).takeIf { it in fileName.indices } }.toSet()
+            buildAnnotatedString {
+                append(fileName)
+                fileMatchedSet.forEach { idx ->
+                    addStyle(
+                        style = SpanStyle(color = highlightColor, fontWeight = FontWeight.SemiBold),
+                        start = idx,
+                        end = idx + 1,
+                    )
+                }
+            }
+        }
+
+    val highlightedPath =
+        remember(relativeDir, matchedIndices, highlightColor) {
+            val dirMatchedSet = matchedIndices.filter { it in relativeDir.indices }.toSet()
+            buildAnnotatedString {
+                append(relativeDir)
+                dirMatchedSet.forEach { idx ->
+                    addStyle(
+                        style = SpanStyle(color = highlightColor, fontWeight = FontWeight.SemiBold),
+                        start = idx,
+                        end = idx + 1,
+                    )
+                }
+            }
+        }
+
+    val topHighlightColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier =
             Modifier.fillMaxWidth()
+                .addIf(isHighlighted) { background(topHighlightColor) }
                 .clickable(
                     enabled = true,
                     onClick = {
@@ -154,23 +289,27 @@ fun SearchItem(
                         onSelect(projectFile, fileObject)
                     },
                 )
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Box(modifier = Modifier.addIf(isHidden) { alpha(0.5f) }) { FileIcon(file = fileObject) }
 
-        Column(modifier = Modifier.padding(start = 8.dp)) {
+        Column(modifier = Modifier.padding(start = 10.dp)) {
             Text(
-                text = fileObject.getAppropriateName(),
+                text = highlightedName,
                 color = fileNameColor,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = "." + fileObject.getAbsolutePath().removePrefix(projectFile.getAbsolutePath()),
+                style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
             )
+            if (relativeDir.isNotEmpty()) {
+                Text(
+                    text = highlightedPath,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

@@ -9,7 +9,7 @@ object AccountConfig {
 
     const val WEB_CALLBACK_URL = "$WEB_BASE$WEB_CALLBACK_PATH"
 
-    const val DEEP_LINK_SCHEME = "xed-editor"
+    const val DEEP_LINK_SCHEME = "xed-zed"
 
     const val DEEP_LINK_HOST = "auth"
 

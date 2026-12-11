@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,9 +45,6 @@ import androidx.navigation.NavController
 import com.mohamedrejeb.compose.dnd.reorder.ReorderContainer
 import com.mohamedrejeb.compose.dnd.reorder.ReorderableItem
 import com.mohamedrejeb.compose.dnd.reorder.rememberReorderState
-import com.rk.activities.settings.SettingsRoutes
-import com.rk.activities.settings.StoreCategories
-import com.rk.app.AppFlavour
 import com.rk.components.InfoBlock
 import com.rk.components.compose.preferences.base.LocalIsExpandedScreen
 import com.rk.components.compose.preferences.base.NestedScrollStretch
@@ -58,7 +53,6 @@ import com.rk.components.compose.preferences.base.PreferenceTemplate
 import com.rk.editor.FormatterProvider
 import com.rk.editor.FormatterSource
 import com.rk.editor.Formatters
-import com.rk.feature.FeatureRegistry
 import com.rk.icons.Icon
 import com.rk.icons.XedIcon
 import com.rk.resources.drawables
@@ -82,20 +76,6 @@ fun FormatterSettings(navController: NavController, modifier: Modifier = Modifie
         label = stringResource(strings.manage_formatters),
         backArrowVisible = true,
         isExpandedScreen = LocalIsExpandedScreen.current,
-        fab = {
-            // Filtering the store by formatters only makes sense when the extensions feature is present.
-            if (AppFlavour.current.bundlesExtensions && FeatureRegistry.isEnabled("enable_extension")) {
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        navController.navigate(
-                            "${SettingsRoutes.Store.route}?query=formatter&category=${StoreCategories.EXTENSIONS}"
-                        )
-                    },
-                    icon = { Icon(painter = painterResource(drawables.extension), contentDescription = null) },
-                    text = { Text(stringResource(strings.browse_extensions)) },
-                )
-            }
-        },
     ) { paddingValues ->
         ReorderContainer(state = reorderState, modifier = modifier) {
             NestedScrollStretch {

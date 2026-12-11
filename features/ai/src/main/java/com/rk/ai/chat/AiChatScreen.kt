@@ -43,6 +43,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -75,6 +77,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.rk.ai.acp.AcpRegistry
 import com.rk.ai.icons.ArrowUpward
 import com.rk.ai.icons.ContentCopy
 import com.rk.ai.model.AiChatMessage
@@ -180,6 +184,8 @@ fun AiChatScreen(controller: AiChatController, modifier: Modifier = Modifier) {
     }
 
     Column(modifier.fillMaxSize()) {
+        AgentBackendBar(controller = controller)
+
         // Kept out of the scrolling transcript so the goal stays visible.
         controller.goal?.let { goal -> GoalBanner(goal = goal, onClear = controller::clearGoal) }
 
@@ -187,7 +193,7 @@ fun AiChatScreen(controller: AiChatController, modifier: Modifier = Modifier) {
         // the approval card.
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (messages.isEmpty()) {
-                EmptyState(onSuggestion = controller::send, modifier = Modifier.fillMaxSize())
+                EmptyState(controller = controller, onSuggestion = controller::send, modifier = Modifier.fillMaxSize())
             } else {
                 LazyColumn(
                     state = listState,
@@ -247,7 +253,139 @@ fun AiChatScreen(controller: AiChatController, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun EmptyState(onSuggestion: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun AgentBackendBar(controller: AiChatController) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val acpAgents = remember(menuExpanded) { AcpRegistry.allAgents() }
+    val activeAcp =
+        remember(controller.activeAcpAgentId, menuExpanded) { AcpRegistry.find(controller.activeAcpAgentId) }
+    val isAcp = controller.agentBackend == AiSettings.BACKEND_ACP
+    val headerLabel =
+        if (isAcp && activeAcp != null) {
+            "ACP · ${activeAcp.name}"
+        } else {
+            "Agent · ${AiProviderRuntime.activeProvider().displayName}"
+        }
+
+    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier =
+                        Modifier.clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable { menuExpanded = true }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = headerLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("Built-in Agent", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text =
+                                        "${AiProviderRuntime.activeProvider().displayName} · ${AiProviderRuntime.modelId()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        trailingIcon = {
+                            if (!isAcp) {
+                                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        },
+                        onClick = {
+                            controller.useBuiltinBackend()
+                            menuExpanded = false
+                        },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    acpAgents.forEach { agent ->
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text("ACP · ${agent.name}", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        text =
+                                            (listOf(agent.command) + agent.args).joinToString(" ") +
+                                                if (agent.runInUbuntu) " (Ubuntu)" else " (Android)",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            trailingIcon = {
+                                if (isAcp && controller.activeAcpAgentId == agent.id) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            },
+                            onClick = {
+                                controller.useAcpAgent(agent.id)
+                                menuExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isAcp) {
+                    val statusColor =
+                        when {
+                            controller.acpStatus == "Connected" -> MaterialTheme.colorScheme.greenStatus
+                            controller.acpStatus.startsWith("Connecting") -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    Text(
+                        text = controller.acpStatus,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = statusColor,
+                    )
+                    if (controller.acpStatus == "Connected" && !controller.isRunning) {
+                        Text(
+                            text = "Reset",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { controller.disconnectAcp() }.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+@Composable
+private fun EmptyState(controller: AiChatController, onSuggestion: (String) -> Unit, modifier: Modifier = Modifier) {
     Column(
         modifier =
             modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 26.dp),
@@ -298,12 +436,20 @@ private fun EmptyState(onSuggestion: (String) -> Unit, modifier: Modifier = Modi
         }
 
         Spacer(Modifier.height(24.dp))
+        val statusText =
+            if (controller.agentBackend == AiSettings.BACKEND_ACP) {
+                val activeAcp = AcpRegistry.find(controller.activeAcpAgentId)
+                val cmd = activeAcp?.let { (listOf(it.command) + it.args).joinToString(" ") }.orEmpty()
+                "ACP: ${activeAcp?.name ?: controller.activeAcpAgentId} ($cmd) · ${AiSettings.currentPermissionMode().label()}"
+            } else {
+                stringResource(
+                    strings.ai_chat_status,
+                    AiProviderRuntime.modelId(),
+                    AiSettings.currentPermissionMode().label(),
+                )
+            }
         Text(
-            stringResource(
-                strings.ai_chat_status,
-                AiProviderRuntime.modelId(),
-                AiSettings.currentPermissionMode().label(),
-            ),
+            text = statusText,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

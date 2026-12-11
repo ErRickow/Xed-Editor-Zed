@@ -1,6 +1,7 @@
 package com.rk.activities.main.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,13 +32,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mohamedrejeb.compose.dnd.reorder.ReorderContainer
 import com.mohamedrejeb.compose.dnd.reorder.ReorderState
@@ -111,7 +117,7 @@ fun MainContent(
     Box(modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(innerPadding)) {
             if (mainViewModel.visibleTabs.isEmpty()) {
-                WelcomeScreen(drawerViewModel)
+                Box(modifier = Modifier.fillMaxWidth().weight(1f)) { WelcomeScreen(drawerViewModel) }
             } else {
                 val pagerState = rememberPagerState(pageCount = { mainViewModel.visibleTabs.size })
 
@@ -138,7 +144,9 @@ fun MainContent(
                                 mainViewModel.visibleCurrentTabIndex
                             else 0,
                         modifier = Modifier.fillMaxWidth(),
+                        containerColor = MaterialTheme.colorScheme.surface,
                         edgePadding = 0.dp,
+                        indicator = {},
                         divider = {},
                     ) {
                         mainViewModel.visibleTabs.forEachIndexed { index, tabState ->
@@ -212,11 +220,13 @@ fun MainContent(
                     }
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+                ZedWorkspaceBreadcrumbBar(mainViewModel = mainViewModel, drawerViewModel = drawerViewModel)
 
                 HorizontalPager(
                     state = pagerState,
-                    modifier = Modifier.fillMaxSize().clipToBounds(),
+                    modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds(),
                     beyondViewportPageCount = mainViewModel.visibleTabs.size.coerceAtLeast(1),
                     userScrollEnabled = false,
                     key = { page -> mainViewModel.visibleTabs.getOrNull(page)?.id ?: "" },
@@ -226,6 +236,8 @@ fun MainContent(
                     }
                 }
             }
+
+            ZedStatusBar(mainViewModel = mainViewModel, drawerViewModel = drawerViewModel)
         }
 
         TaskOutputView(modifier = Modifier.align(Alignment.BottomCenter))
@@ -317,13 +329,34 @@ private fun TabItemContent(
     val drawerViewModel = (context as MainActivity).drawerViewModel
 
     val isSelected = mainViewModel.visibleCurrentTabIndex == index
-    val backgroundColor = MaterialTheme.colorScheme.surfaceVariant
+    val tabBgColor = if (isSelected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface
+    val accentColor = MaterialTheme.colorScheme.primary
+    val separatorColor = MaterialTheme.colorScheme.outlineVariant
 
     val tabModifier =
         Modifier.let { modifier ->
                 calculatedTabWidth?.let { width -> modifier.width(with(density) { width.toDp() }) } ?: modifier
             }
-            .let { if (isDraggableContent) it.background(backgroundColor.copy(alpha = 0.4f)) else it }
+            .background(tabBgColor)
+            .drawBehind {
+                if (isSelected) {
+                    drawRect(
+                        color = accentColor,
+                        size = Size(size.width, 2.dp.toPx()),
+                    )
+                }
+                val strokeWidth = 1.dp.toPx()
+                drawLine(
+                    color = separatorColor,
+                    start = Offset(size.width - strokeWidth / 2f, 0f),
+                    end = Offset(size.width - strokeWidth / 2f, size.height),
+                    strokeWidth = strokeWidth,
+                )
+            }
+            .let {
+                if (isDraggableContent) it.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                else it
+            }
             .let {
                 if (tab is EditorTab && !tab.editorState.editable)
                     it.background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f))
@@ -348,7 +381,7 @@ private fun TabItemContent(
                 Icon(
                     painter = painterResource(drawables.lock),
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp).padding(end = 4.dp),
+                    modifier = Modifier.size(14.dp).padding(end = 4.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -357,16 +390,27 @@ private fun TabItemContent(
                 Icon(
                     painter = painterResource(drawables.circle),
                     contentDescription = null,
-                    modifier = Modifier.size(12.dp).padding(end = 4.dp),
+                    modifier = Modifier.size(10.dp).padding(end = 4.dp),
                 )
             }
 
             Text(
                 text = tab.title,
+                fontSize = 13.sp,
+                fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.addIf(underlineColor != null) { drawErrorUnderline(underlineColor!!) },
             )
+
+            if (isSelected) {
+                Icon(
+                    painter = painterResource(drawables.close),
+                    contentDescription = stringResource(strings.close_this),
+                    modifier = Modifier.padding(start = 6.dp).size(14.dp).clickable { onCloseThis() },
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
 
         DropdownMenu(expanded = showTabMenu, onDismissRequest = { showTabMenu = false }) {
@@ -467,6 +511,8 @@ private fun TabItemContent(
     }
 
     val fileColor = getFileColor(tab.file)
+    val selectedTabColor = fileColor ?: MaterialTheme.colorScheme.onBackground
+    val unselectedTabColor = fileColor ?: MaterialTheme.colorScheme.onSurfaceVariant
     val file = tab.file
     val icon = tab.icon
 
@@ -477,8 +523,8 @@ private fun TabItemContent(
             onClick = onClick,
             icon = { FileIcon(file = file, iconTint = LocalContentColor.current) },
             text = tabText,
-            selectedContentColor = fileColor,
-            unselectedContentColor = fileColor,
+            selectedContentColor = selectedTabColor,
+            unselectedContentColor = unselectedTabColor,
         )
     } else if (showIcon && icon != null) {
         LeadingIconXedTab(
@@ -487,8 +533,8 @@ private fun TabItemContent(
             onClick = onClick,
             icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
             text = tabText,
-            selectedContentColor = fileColor,
-            unselectedContentColor = fileColor,
+            selectedContentColor = selectedTabColor,
+            unselectedContentColor = unselectedTabColor,
         )
     } else {
         XedTab(
@@ -496,8 +542,8 @@ private fun TabItemContent(
             selected = isSelected,
             onClick = onClick,
             text = tabText,
-            selectedContentColor = fileColor,
-            unselectedContentColor = fileColor,
+            selectedContentColor = selectedTabColor,
+            unselectedContentColor = unselectedTabColor,
         )
     }
 }

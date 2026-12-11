@@ -77,6 +77,11 @@ data class CodeEditorState(val initialContent: Content? = null) {
 
     var canUndo by mutableStateOf(false)
     var canRedo by mutableStateOf(false)
+    var cursorLine by androidx.compose.runtime.mutableIntStateOf(1)
+    var cursorColumn by androidx.compose.runtime.mutableIntStateOf(1)
+    var selectionLength by androidx.compose.runtime.mutableIntStateOf(0)
+    var errorCount by androidx.compose.runtime.mutableIntStateOf(0)
+    var warningCount by androidx.compose.runtime.mutableIntStateOf(0)
 
     fun updateUndoRedo() {
         canUndo = editor.get()?.canUndo() ?: false

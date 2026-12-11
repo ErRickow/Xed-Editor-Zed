@@ -74,7 +74,7 @@ object MkSession {
                 "EXT_HOME=${sandboxHomeDir(context)}",
                 "HOME=${if (Settings.sandbox){ "/home"} else{ sandboxHomeDir(context)}}",
                 "PROMPT_DIRTRIM=2",
-                "LINKER=${if(File("/system/bin/linker64").exists()){"/system/bin/linker64"}else{"/system/bin/linker"}}",
+                "LINKER=${if (android.os.Process.is64Bit() && File("/system/bin/linker64").exists()) "/system/bin/linker64" else "/system/bin/linker"}",
                 "NATIVE_LIB_DIR=${context.applicationInfo.nativeLibraryDir}",
                 "SANDBOX=${Settings.sandbox}",
                 "TMP_DIR=${getTempDir()}",

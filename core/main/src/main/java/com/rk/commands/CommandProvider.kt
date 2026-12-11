@@ -24,6 +24,7 @@ import com.rk.commands.editor.ToggleWordWrapCommand
 import com.rk.commands.editor.UndoCommand
 import com.rk.commands.editor.UpperCaseCommand
 import com.rk.commands.global.BrowseProjectCommand
+import com.rk.commands.global.CloseActiveTabCommand
 import com.rk.commands.global.CommandPaletteCommand
 import com.rk.commands.global.DocumentationCommand
 import com.rk.commands.global.NewFileCommand
@@ -51,6 +52,7 @@ object CommandProvider {
 
     lateinit var DocumentationCommand: DocumentationCommand
     lateinit var BrowseProjectCommand: BrowseProjectCommand
+    lateinit var CloseActiveTabCommand: CloseActiveTabCommand
     lateinit var SettingsCommand: SettingsCommand
     lateinit var NewFileCommand: NewFileCommand
     lateinit var CommandPaletteCommand: CommandPaletteCommand
@@ -91,6 +93,7 @@ object CommandProvider {
         synchronized(this) {
             registerBuiltin(DocumentationCommand()) { DocumentationCommand = it }
             registerBuiltin(BrowseProjectCommand()) { BrowseProjectCommand = it }
+            registerBuiltin(CloseActiveTabCommand()) { CloseActiveTabCommand = it }
             registerBuiltin(SettingsCommand()) { SettingsCommand = it }
             registerBuiltin(NewFileCommand()) { NewFileCommand = it }
             registerBuiltin(CommandPaletteCommand()) { CommandPaletteCommand = it }

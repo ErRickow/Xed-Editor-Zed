@@ -6,6 +6,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.rk.ai.acp.AcpClient
+import com.rk.ai.acp.AcpClientHandler
+import com.rk.ai.acp.AcpException
+import com.rk.ai.acp.AcpPermissionRequest
+import com.rk.ai.acp.AcpProtocol
+import com.rk.ai.acp.AcpRegistry
+import com.rk.ai.acp.AcpSessionUpdate
 import com.rk.ai.model.AiChatMessage
 import com.rk.ai.model.AiChatRole
 import com.rk.ai.model.AiTodo
@@ -13,10 +20,12 @@ import com.rk.ai.model.AiToolCall
 import com.rk.ai.model.AiTurn
 import com.rk.ai.model.PendingApproval
 import com.rk.ai.model.PendingQuestion
+import com.rk.ai.model.TodoStatus
 import com.rk.ai.model.ToolCallStatus
 import com.rk.ai.provider.AiProviderRuntime
 import com.rk.ai.settings.AiScratchpad
 import com.rk.ai.settings.AiSettings
+import com.rk.ai.settings.PermissionMode
 import com.rk.ai.tools.AiTool
 import com.rk.ai.tools.AiToolRegistry
 import com.rk.ai.tools.AiToolSession
@@ -25,6 +34,7 @@ import com.rk.ai.tools.toDescriptor
 import com.rk.resources.getFilledString
 import com.rk.resources.getString
 import com.rk.resources.strings
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -49,6 +59,12 @@ class AiChatController {
     private var approvalDeferred: CompletableDeferred<Boolean>? = null
     private var questionDeferred: CompletableDeferred<String>? = null
 
+    private var acpClient: AcpClient? = null
+    private var acpSessionId: String? = null
+    private var acpConnectedAgentId: String? = null
+    private var acpConnectedCwd: String? = null
+    private val acpToolMessages = mutableMapOf<String, Long>()
+
     private val approvedPaths = mutableSetOf<String>()
 
     val messages = mutableStateListOf<AiChatMessage>()
@@ -59,6 +75,15 @@ class AiChatController {
     private var cachedPayload: ByteArray? = null
 
     var isRunning by mutableStateOf(false)
+        private set
+
+    var agentBackend by mutableStateOf(AiSettings.agentBackend)
+        private set
+
+    var activeAcpAgentId by mutableStateOf(AiSettings.activeAcpAgentId)
+        private set
+
+    var acpStatus by mutableStateOf("Idle")
         private set
 
     var pendingApproval by mutableStateOf<PendingApproval?>(null)
@@ -90,9 +115,42 @@ class AiChatController {
         AiToolRegistry.all()
     }
 
+    fun useBuiltinBackend() {
+        if (isRunning) stop()
+        disconnectAcp()
+        agentBackend = AiSettings.BACKEND_BUILTIN
+        AiSettings.agentBackend = AiSettings.BACKEND_BUILTIN
+    }
+
+    fun useAcpAgent(agentId: String) {
+        if (isRunning) stop()
+        if (acpConnectedAgentId != agentId) {
+            disconnectAcp()
+        }
+        activeAcpAgentId = agentId
+        agentBackend = AiSettings.BACKEND_ACP
+        AiSettings.activeAcpAgentId = agentId
+        AiSettings.agentBackend = AiSettings.BACKEND_ACP
+    }
+
+    fun disconnectAcp() {
+        runCatching { acpClient?.close() }
+        acpClient = null
+        acpSessionId = null
+        acpConnectedAgentId = null
+        acpConnectedCwd = null
+        acpToolMessages.clear()
+        acpStatus = "Idle"
+    }
+
     fun send(rawText: String) {
         val text = rawText.trim()
         if (text.isEmpty() || isRunning) return
+
+        if (agentBackend == AiSettings.BACKEND_ACP) {
+            sendAcp(text)
+            return
+        }
 
         if (!AiProviderRuntime.hasApiKey()) {
             val message = strings.ai_no_api_key.getFilledString(AiProviderRuntime.activeProvider().displayName)
@@ -179,6 +237,11 @@ class AiChatController {
     }
 
     fun stop() {
+        val currentSession = acpSessionId
+        val currentClient = acpClient
+        if (agentBackend == AiSettings.BACKEND_ACP && currentSession != null && currentClient != null) {
+            scope.launch(Dispatchers.IO) { currentClient.cancel(currentSession) }
+        }
         runJob?.cancel()
         runJob = null
         isRunning = false
@@ -198,6 +261,7 @@ class AiChatController {
 
     fun clear() {
         stop()
+        disconnectAcp()
         history.clear()
         messages.clear()
         approvedPaths.clear()
@@ -207,6 +271,7 @@ class AiChatController {
     }
 
     fun dispose() {
+        disconnectAcp()
         scope.cancel()
         AiScratchpad.clear()
     }
@@ -652,6 +717,265 @@ class AiChatController {
                 markChanged()
             }
         }
+    }
+
+    private fun sendAcp(text: String) {
+        messages.add(AiChatMessage(id = nextId++, role = AiChatRole.User, text = text))
+        if (draftState.isNotEmpty()) draftState = ""
+        markChanged()
+
+        isRunning = true
+        runJob = scope.launch {
+            var currentAssistantId: Long? = null
+
+            fun ensureAssistantBubble(): Long {
+                val existingId = currentAssistantId
+                if (existingId != null && messages.lastOrNull()?.id == existingId) {
+                    return existingId
+                }
+                val newId = nextId++
+                messages.add(AiChatMessage(id = newId, role = AiChatRole.Assistant, isStreaming = true))
+                currentAssistantId = newId
+                markChanged()
+                return newId
+            }
+
+            fun settleAssistantBubble() {
+                currentAssistantId?.let { id ->
+                    finish(MainTranscript(), id)
+                    currentAssistantId = null
+                }
+            }
+
+            try {
+                val config =
+                    AcpRegistry.find(activeAcpAgentId)
+                        ?: AcpRegistry.allAgents().firstOrNull()
+                        ?: throw AcpException("No ACP agent configured.")
+                val cwd = AiWorkspace.nativeRootPath() ?: if (config.runInUbuntu) "/home" else "/"
+
+                val client =
+                    if (
+                        acpClient?.isConnected == true &&
+                            acpConnectedAgentId == config.id &&
+                            acpConnectedCwd == cwd &&
+                            acpSessionId != null
+                    ) {
+                        acpStatus = "Connected"
+                        acpClient!!
+                    } else {
+                        disconnectAcp()
+                        acpStatus = "Connecting..."
+                        val transport = AcpRegistry.launchTransport(config, cwd)
+                        val handler =
+                            object : AcpClientHandler {
+                                override suspend fun onSessionUpdate(update: AcpSessionUpdate) {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        handleAcpUpdate(
+                                            update = update,
+                                            ensureAssistant = ::ensureAssistantBubble,
+                                            settleAssistant = ::settleAssistantBubble,
+                                        )
+                                    }
+                                }
+
+                                override suspend fun onRequestPermission(request: AcpPermissionRequest): String? {
+                                    return handleAcpPermission(request)
+                                }
+
+                                override suspend fun onReadTextFile(path: String, line: Int?, limit: Int?): String {
+                                    return readAcpTextFile(path, line, limit)
+                                }
+
+                                override suspend fun onWriteTextFile(path: String, content: String) {
+                                    writeAcpTextFile(path, content)
+                                }
+                            }
+                        val newClient = AcpClient(transport, handler, scope)
+                        acpClient = newClient
+                        acpConnectedAgentId = config.id
+                        acpConnectedCwd = cwd
+                        newClient.initialize()
+                        val newSessionId = newClient.newSession(cwd)
+                        acpSessionId = newSessionId
+                        acpStatus = "Connected"
+                        newClient
+                    }
+
+                val sessionId = acpSessionId ?: throw AcpException("ACP session failed to initialize.")
+                ensureAssistantBubble()
+                client.prompt(sessionId, text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = e.displayMessage()
+                Log.e(TAG, "ACP turn failed: $message", e)
+                val openId = currentAssistantId
+                if (openId != null) {
+                    finish(MainTranscript(), openId, message)
+                    currentAssistantId = null
+                } else {
+                    reportError(message)
+                }
+                if (acpClient?.isConnected != true) {
+                    disconnectAcp()
+                }
+            } finally {
+                settleAssistantBubble()
+                isRunning = false
+                runJob = null
+                pendingApproval = null
+                approvalDeferred = null
+                pendingQuestion = null
+                questionDeferred = null
+                markChanged()
+            }
+        }
+    }
+
+    private fun handleAcpUpdate(
+        update: AcpSessionUpdate,
+        ensureAssistant: () -> Long,
+        settleAssistant: () -> Unit,
+    ) {
+        val transcript = MainTranscript()
+        when (update) {
+            is AcpSessionUpdate.AgentMessageChunk -> {
+                val assistantId = ensureAssistant()
+                appendText(transcript, assistantId, update.text)
+            }
+
+            is AcpSessionUpdate.AgentThoughtChunk -> {
+                val assistantId = ensureAssistant()
+                appendReasoning(transcript, assistantId, update.text)
+            }
+
+            is AcpSessionUpdate.ToolCall -> {
+                settleAssistant()
+                val formattedArgs = formatAcpToolArgs(update.rawInput)
+                val msgId =
+                    addToolMessage(
+                        transcript = transcript,
+                        toolName = update.title,
+                        args = formattedArgs,
+                        status = mapAcpToolStatus(update.status),
+                        text = "",
+                        diff = update.diff,
+                    )
+                acpToolMessages[update.toolCallId] = msgId
+            }
+
+            is AcpSessionUpdate.ToolCallUpdate -> {
+                val msgId = acpToolMessages[update.toolCallId]
+                if (msgId != null) {
+                    transcript.update(msgId) { current ->
+                        current.copy(
+                            toolName = update.title ?: current.toolName,
+                            toolStatus = update.status?.let(::mapAcpToolStatus) ?: current.toolStatus,
+                            text = update.rawOutput ?: current.text,
+                            diff = update.diff ?: current.diff,
+                        )
+                    }
+                } else {
+                    settleAssistant()
+                    val newId =
+                        addToolMessage(
+                            transcript = transcript,
+                            toolName = update.title ?: "tool",
+                            args = "{}",
+                            status = mapAcpToolStatus(update.status),
+                            text = update.rawOutput.orEmpty(),
+                            diff = update.diff,
+                        )
+                    acpToolMessages[update.toolCallId] = newId
+                }
+            }
+
+            is AcpSessionUpdate.PlanUpdate -> {
+                todos = update.entries.map { AiTodo(it.content, TodoStatus.from(it.status)) }
+                markChanged()
+            }
+        }
+    }
+
+    private suspend fun handleAcpPermission(request: AcpPermissionRequest): String? {
+        val allowOption = request.options.firstOrNull { it.kind.startsWith("allow") } ?: request.options.firstOrNull()
+        val rejectOption = request.options.firstOrNull { it.kind.startsWith("reject") }
+
+        val mode = AiSettings.currentPermissionMode()
+        when (mode) {
+            PermissionMode.YOLO -> return allowOption?.optionId
+            PermissionMode.PLAN -> return rejectOption?.optionId
+            PermissionMode.ACCEPT_EDITS -> {
+                val normalizedKind = request.kind?.lowercase().orEmpty()
+                if (normalizedKind in setOf("read", "search", "edit", "write")) {
+                    return allowOption?.optionId
+                }
+            }
+            PermissionMode.ASK -> Unit
+        }
+
+        val allowed =
+            withContext(Dispatchers.Main.immediate) {
+                val deferred = CompletableDeferred<Boolean>()
+                approvalDeferred = deferred
+                pendingApproval = PendingApproval(toolName = request.title)
+                try {
+                    deferred.await()
+                } finally {
+                    pendingApproval = null
+                    approvalDeferred = null
+                }
+            }
+        return if (allowed) allowOption?.optionId else rejectOption?.optionId
+    }
+
+    private suspend fun readAcpTextFile(path: String, line: Int?, limit: Int?): String =
+        withContext(Dispatchers.IO) {
+            val localFile = File(path)
+            val raw =
+                if (localFile.isAbsolute && localFile.isFile) {
+                    localFile.readText()
+                } else {
+                    AiWorkspace.resolve(path).readText()
+                }
+            AcpProtocol.sliceLines(raw, line, limit)
+        }
+
+    private suspend fun writeAcpTextFile(path: String, content: String) {
+        if (AiSettings.currentPermissionMode() == PermissionMode.PLAN) {
+            throw AcpException("File writes are disabled in Plan mode.")
+        }
+        withContext(Dispatchers.IO) {
+            val localFile = File(path)
+            if (localFile.isAbsolute) {
+                localFile.parentFile?.mkdirs()
+                localFile.writeText(content)
+            } else {
+                AiWorkspace.resolveForWrite(path).writeText(content)
+            }
+        }
+    }
+
+    private fun mapAcpToolStatus(status: String?): ToolCallStatus =
+        when (status?.lowercase()) {
+            "completed",
+            "done",
+            "success" -> ToolCallStatus.Success
+            "failed",
+            "error" -> ToolCallStatus.Failed
+            "denied",
+            "cancelled",
+            "canceled" -> ToolCallStatus.Denied
+            else -> ToolCallStatus.Running
+        }
+
+    private fun formatAcpToolArgs(rawInput: String?): String {
+        val trimmed = rawInput?.trim().orEmpty()
+        if (trimmed.isEmpty()) return "{}"
+        if (trimmed.startsWith("{")) return trimmed
+        val escaped = trimmed.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+        return "{\"input\":\"$escaped\"}"
     }
 
     private companion object {

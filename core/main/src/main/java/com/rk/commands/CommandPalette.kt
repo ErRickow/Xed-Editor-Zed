@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -28,6 +30,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -52,14 +55,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rk.activities.main.ui.ZedShortcutBadge
 import com.rk.animations.NavigationAnimationTransitions
 import com.rk.components.XedDialog
 import com.rk.components.compose.utils.addIf
 import com.rk.icons.XedIcon
 import com.rk.resources.strings
+import com.rk.search.FuzzyMatcher
 import com.rk.settings.Settings
-import com.rk.theme.Typography
 import kotlinx.coroutines.DelicateCoroutinesApi
+
+private data class CommandMatchResult(val command: Command, val score: Int, val matchedIndices: List<Int>)
 
 @OptIn(DelicateCoroutinesApi::class)
 @Composable
@@ -73,6 +79,7 @@ fun CommandPalette(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
+    val activity = LocalActivity.current
 
     var childCommands by remember { mutableStateOf(initialChildCommands) }
     var placeholderOverride by remember { mutableStateOf(initialPlaceholder) }
@@ -99,19 +106,48 @@ fun CommandPalette(
 
     val visibleCommands = childCommands ?: sortedCommands
 
-    val filteredCommands by
+    val matchedCommands by
         remember(visibleCommands, searchQuery) {
             derivedStateOf {
-                visibleCommands
-                    .filter {
-                        it.getLabel().contains(searchQuery, ignoreCase = true) ||
-                            it.prefix?.contains(searchQuery, ignoreCase = true) == true
-                    }
-                    .filter { it.isSupported() }
+                val trimmed = searchQuery.trim()
+                val supported = visibleCommands.filter { it.isSupported() }
+                if (trimmed.isEmpty()) {
+                    supported.map { CommandMatchResult(it, 0, emptyList()) }
+                } else {
+                    supported
+                        .mapNotNull { command ->
+                            val label = command.getLabel()
+                            val labelMatch = FuzzyMatcher.match(trimmed, label)
+                            val prefix = command.prefix
+                            if (labelMatch != null) {
+                                val bonus = if (command.isEnabled()) 30 else 0
+                                CommandMatchResult(command, labelMatch.score + bonus, labelMatch.matchedIndices)
+                            } else if (prefix != null) {
+                                val prefixedText = "$prefix: $label"
+                                val fullMatch = FuzzyMatcher.match(trimmed, prefixedText)
+                                fullMatch?.let {
+                                    val labelOffset = prefix.length + 2
+                                    val labelIndices =
+                                        it.matchedIndices
+                                            .filter { idx -> idx >= labelOffset }
+                                            .map { idx -> idx - labelOffset }
+                                    val bonus = if (command.isEnabled()) 10 else 0
+                                    CommandMatchResult(command, it.score + bonus, labelIndices)
+                                }
+                            } else {
+                                null
+                            }
+                        }
+                        .sortedByDescending { it.score }
+                }
             }
         }
 
-    val groupedCommands = filteredCommands.groupBy { it.sectionId }
+    val isSearching = searchQuery.isNotBlank()
+    val groupedCommands =
+        remember(matchedCommands, isSearching) {
+            if (isSearching) emptyMap() else matchedCommands.map { it.command }.groupBy { it.sectionId }
+        }
 
     val offsetY = with(LocalDensity.current) { (1f - progress) * 100.dp.toPx() }
 
@@ -135,7 +171,40 @@ fun CommandPalette(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 maxLines = 1,
+                singleLine = true,
                 keyboardOptions = KeyboardOptions.Default.copy(imeAction = ImeAction.Search),
+                keyboardActions =
+                    KeyboardActions(
+                        onSearch = {
+                            val topMatch = matchedCommands.firstOrNull { it.command.isEnabled() }?.command
+                            if (topMatch != null && activity != null) {
+                                Settings.last_used_command = topMatch.id
+                                if (topMatch.childCommands.isNotEmpty()) {
+                                    childCommands = topMatch.childCommands
+                                    placeholderOverride = topMatch.getChildSearchPlaceholder()
+                                    searchQuery = ""
+                                } else {
+                                    onDismissRequest()
+                                    topMatch.execute(ActionContext(activity))
+                                }
+                            }
+                        }
+                    ),
+                leadingIcon = {
+                    Text(
+                        text = ">",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                colors =
+                    TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                 placeholder = {
                     Text(
@@ -147,6 +216,8 @@ fun CommandPalette(
                     )
                 },
             )
+
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
             if (
                 Settings.command_palette_open_count >= 3 &&
@@ -191,18 +262,19 @@ fun CommandPalette(
                     }
                 },
             ) { isSubpage ->
-                LazyColumn(modifier = Modifier.padding(vertical = 8.dp)) {
-                    groupedCommands.forEach { (index, commands) ->
-                        items(items = commands, key = { it.id }) { command ->
+                LazyColumn(modifier = Modifier.padding(vertical = 4.dp)) {
+                    if (isSearching) {
+                        itemsIndexed(items = matchedCommands, key = { _, item -> item.command.id }) { index, match ->
                             Box(modifier = Modifier.animateItem()) {
-                                val isRecentlyUsed = command == lastUsedCommand
+                                val isRecentlyUsed = match.command == lastUsedCommand
                                 CommandItem(
-                                    command,
-                                    isRecentlyUsed,
-                                    searchQuery,
-                                    onDismissRequest,
-                                    onNavigateToChildren = { placeholder, commands ->
-                                        childCommands = commands
+                                    command = match.command,
+                                    recentlyUsed = isRecentlyUsed,
+                                    matchedIndices = match.matchedIndices,
+                                    isTopResult = index == 0,
+                                    onDismissRequest = onDismissRequest,
+                                    onNavigateToChildren = { placeholder, childList ->
+                                        childCommands = childList
                                         placeholderOverride = placeholder
                                         searchQuery = ""
                                     },
@@ -210,9 +282,30 @@ fun CommandPalette(
                                 )
                             }
                         }
+                    } else {
+                        groupedCommands.forEach { (index, sectionCommands) ->
+                            items(items = sectionCommands, key = { it.id }) { command ->
+                                Box(modifier = Modifier.animateItem()) {
+                                    val isRecentlyUsed = command == lastUsedCommand
+                                    CommandItem(
+                                        command = command,
+                                        recentlyUsed = isRecentlyUsed,
+                                        matchedIndices = emptyList(),
+                                        isTopResult = false,
+                                        onDismissRequest = onDismissRequest,
+                                        onNavigateToChildren = { placeholder, childList ->
+                                            childCommands = childList
+                                            placeholderOverride = placeholder
+                                            searchQuery = ""
+                                        },
+                                        isSubpage = isSubpage,
+                                    )
+                                }
+                            }
 
-                        if (index != groupedCommands.keys.last()) {
-                            item { HorizontalDivider() }
+                            if (index != groupedCommands.keys.last()) {
+                                item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) }
+                            }
                         }
                     }
                 }
@@ -225,7 +318,8 @@ fun CommandPalette(
 fun CommandItem(
     command: Command,
     recentlyUsed: Boolean,
-    searchQuery: String,
+    matchedIndices: List<Int>,
+    isTopResult: Boolean,
     onDismissRequest: () -> Unit,
     onNavigateToChildren: (String?, List<Command>) -> Unit,
     isSubpage: Boolean,
@@ -235,29 +329,32 @@ fun CommandItem(
     val childCommands = command.childCommands
     val keyCombination = KeybindingsManager.getKeyCombinationForCommand(command)
 
-    val startIndex = command.getLabel().indexOf(searchQuery, ignoreCase = true)
-    val endIndex = startIndex + searchQuery.length
+    val label = command.getLabel()
     val highlightColor = MaterialTheme.colorScheme.primary
     val highlightedString =
-        remember(searchQuery) {
+        remember(label, matchedIndices, highlightColor) {
             buildAnnotatedString {
-                append(command.getLabel())
-
-                if (startIndex != -1) {
-                    addStyle(
-                        style = SpanStyle(color = highlightColor, fontWeight = FontWeight.Bold),
-                        start = startIndex,
-                        end = endIndex,
-                    )
+                append(label)
+                matchedIndices.forEach { idx ->
+                    if (idx in label.indices) {
+                        addStyle(
+                            style = SpanStyle(color = highlightColor, fontWeight = FontWeight.Bold),
+                            start = idx,
+                            end = idx + 1,
+                        )
+                    }
                 }
             }
         }
+
+    val topHighlightColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier =
             Modifier.fillMaxWidth()
+                .addIf(isTopResult && enabled) { background(topHighlightColor) }
                 .clickable(
                     enabled = enabled,
                     onClick = {
@@ -271,7 +368,7 @@ fun CommandItem(
                     },
                 )
                 .addIf(!enabled) { alpha(0.38f) }
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         XedIcon(
             icon = command.getIcon(),
@@ -291,7 +388,7 @@ fun CommandItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.bodyMedium,
                     color =
                         if (command is ToggleableCommand && command.isOn()) {
                             MaterialTheme.colorScheme.primary
@@ -317,22 +414,15 @@ fun CommandItem(
                         text = it,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            keyCombination?.let {
-                Text(
-                    text = keyCombination.getDisplayName(),
-                    fontFamily = FontFamily.Monospace,
-                    style = Typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            keyCombination?.let { ZedShortcutBadge(shortcut = keyCombination.getDisplayName()) }
             if (childCommands.isNotEmpty()) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,

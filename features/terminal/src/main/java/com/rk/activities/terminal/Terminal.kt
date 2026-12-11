@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.Process
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -237,12 +238,13 @@ class Terminal : AppCompatActivity() {
                 val filesToDownload = mutableListOf<DownloadFile>()
 
                 if (!installed && !playStore) {
+                    val is64BitProcess = Process.is64Bit()
                     filesToDownload.add(
                         DownloadFile(
                             url =
-                                if (abi.contains("x86_64")) {
+                                if (is64BitProcess && abi.contains("x86_64")) {
                                     ROOTFS_X64
-                                } else if (abi.contains("arm64-v8a")) {
+                                } else if (is64BitProcess && abi.contains("arm64-v8a")) {
                                     ROOTFS_ARM64
                                 } else if (abi.contains("armeabi-v7a")) {
                                     ROOTFS_ARM

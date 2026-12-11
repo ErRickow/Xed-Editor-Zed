@@ -20,5 +20,6 @@ class SelectWordCommand : EditorCommand() {
 
     override fun getIcon(): Icon = Icon.ResourceIcon(drawables.select)
 
-    override val defaultKeybinds: KeyCombination = KeyCombination(keyCode = KeyEvent.KEYCODE_W, ctrl = true)
+    override val defaultKeybinds: KeyCombination =
+        KeyCombination(keyCode = KeyEvent.KEYCODE_W, ctrl = true, shift = true)
 }

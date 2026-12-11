@@ -15,7 +15,7 @@ import com.rk.settings.editor.DEFAULT_EXCLUDED_FILES_DRAWER
 import com.rk.settings.editor.DEFAULT_EXCLUDED_FILES_SEARCH
 import com.rk.settings.editor.DEFAULT_EXTRA_KEYS_COMMANDS
 import com.rk.settings.editor.DEFAULT_EXTRA_KEYS_SYMBOLS
-import com.rk.theme.blueberry
+import com.rk.theme.zedOne
 import com.rk.utils.application
 import com.rk.utils.hasHardwareKeyboard
 import com.rk.utils.logError
@@ -36,7 +36,7 @@ object Settings {
     var oom_prediction by CachedPreference("disable_oom_prediction", false)
 
     var read_only_default by CachedPreference("read_only_default", false)
-    var shown_disclaimer by CachedPreference("shown_disclaimer", false)
+    var shown_disclaimer by CachedPreference("shown_disclaimer", true)
     var warn_extensions by CachedPreference("warn_extensions", true)
     var amoled by CachedPreference("amoled", false)
     var monet by CachedPreference("monet", false)
@@ -187,7 +187,7 @@ object Settings {
 
     // String settings
     var font_gson by CachedPreference("selected_font", "")
-    var theme by CachedPreference("theme", blueberry.id)
+    var theme by CachedPreference("theme", zedOne.id)
     var icon_pack: String by CachedPreference("icon_pack", "")
     var editor_font_path by CachedPreference("selected_font_path", "")
     var app_font_path by CachedPreference("app_font_path", "")

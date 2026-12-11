@@ -1,6 +1,7 @@
 package com.rk.ai.settings
 
 import androidx.compose.runtime.mutableStateOf
+import com.rk.ai.acp.AcpRegistry
 import com.rk.ai.provider.AiProviderRegistry
 import com.rk.settings.CachedPreference
 import com.rk.settings.Preference
@@ -11,8 +12,14 @@ import kotlinx.serialization.json.Json
 object AiSettings {
     /** Must match the DeepSeek built-in provider id. */
     const val DEFAULT_PROVIDER_ID = "deepseek"
+    const val BACKEND_BUILTIN = "builtin"
+    const val BACKEND_ACP = "acp"
 
     var providerId by CachedPreference("ai_provider_id", DEFAULT_PROVIDER_ID)
+
+    var agentBackend by CachedPreference("ai_agent_backend", BACKEND_BUILTIN)
+
+    var activeAcpAgentId by CachedPreference("ai_acp_agent_id", AcpRegistry.DEFAULT_AGENT_ID)
 
     var systemPrompt by CachedPreference("ai_system_prompt", DEFAULT_SYSTEM_PROMPT)
 
@@ -106,7 +113,7 @@ object AiSettings {
     private const val LEGACY_DEFAULT_MODEL = "deepseek-chat"
 
     const val DEFAULT_SYSTEM_PROMPT: String =
-        "You are Xed AI, a coding assistant embedded in the Xed Editor Android app. " +
+        "You are Xed-Zed AI, a coding assistant embedded in the Xed-Zed Android editor. " +
             "Be concise and precise. When you propose code changes, name the exact file paths " +
             "and keep edits minimal and focused."
 }

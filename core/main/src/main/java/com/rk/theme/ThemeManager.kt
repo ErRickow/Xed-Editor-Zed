@@ -95,7 +95,7 @@ class ThemeManager : CoroutineScope by CoroutineScope(Dispatchers.IO) {
     private val _storeThemes = MutableStateFlow<Map<String, StoreTheme>>(emptyMap())
     val storeThemes: StateFlow<Map<String, StoreTheme>> = _storeThemes.asStateFlow()
 
-    val currentTheme by derivedStateOf { loadedThemesState.value.find { it.id == Settings.theme } ?: blueberry }
+    val currentTheme by derivedStateOf { loadedThemesState.value.find { it.id == Settings.theme } ?: zedOne }
 
     private val _activeThemeReady = mutableStateOf(false)
     val activeThemeReady: Boolean
@@ -191,7 +191,7 @@ class ThemeManager : CoroutineScope by CoroutineScope(Dispatchers.IO) {
     fun removeLocalTheme(id: String) {
         if (Settings.theme == id) {
             val oldTheme = currentTheme
-            Settings.theme = blueberry.id
+            Settings.theme = zedOne.id
             refreshEditors()
             DefaultScope.launch { Events.publish(AppEvent.ThemeChanged(currentTheme, oldTheme)) }
         }
@@ -530,8 +530,8 @@ class ThemeManager : CoroutineScope by CoroutineScope(Dispatchers.IO) {
             id = id,
             name = name,
             inheritBase = inheritBase,
-            lightScheme = light?.build(isDarkTheme = false) ?: blueberry.lightScheme,
-            darkScheme = dark?.build(isDarkTheme = true) ?: blueberry.darkScheme,
+            lightScheme = light?.build(isDarkTheme = false) ?: zedOne.lightScheme,
+            darkScheme = dark?.build(isDarkTheme = true) ?: zedOne.darkScheme,
             lightTerminalColors = light?.terminalColors?.toProperties() ?: Properties(),
             darkTerminalColors = dark?.terminalColors?.toProperties() ?: Properties(),
             lightEditorColors = mapEditorColorScheme(light?.editorColors),
@@ -568,7 +568,7 @@ class ThemeManager : CoroutineScope by CoroutineScope(Dispatchers.IO) {
     }
 
     fun ThemePaletteNew.build(isDarkTheme: Boolean): ColorScheme {
-        val fallback = if (isDarkTheme) blueberry.darkScheme else blueberry.lightScheme
+        val fallback = if (isDarkTheme) zedOne.darkScheme else zedOne.lightScheme
         val base = baseColors ?: return fallback
         return fallback.copy(
             primary = base.primary?.toColor() ?: fallback.primary,

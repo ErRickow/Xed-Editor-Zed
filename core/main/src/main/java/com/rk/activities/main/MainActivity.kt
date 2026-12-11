@@ -41,17 +41,14 @@ import com.rk.resources.getFilledString
 import com.rk.resources.getString
 import com.rk.resources.strings
 import com.rk.settings.Settings
-import com.rk.settings.support.handleSupport
 import com.rk.tabs.editor.applyHighlightingAndConnectLSP
 import com.rk.utils.LoadingPopup
 import com.rk.utils.errorDialog
 import com.rk.utils.toast
 import java.lang.ref.WeakReference
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 var mainNavController = WeakReference<NavController?>(null)
@@ -104,9 +101,6 @@ class MainActivity : AppCompatActivity() {
                     .filterWithFiles { _, file -> affectedExtensions.contains(file.getExtension()) }
                     .forEach { it.applyHighlightingAndConnectLSP() }
             }
-
-            delay(1000.milliseconds)
-            handleSupport()
         }
     }
 

@@ -30,7 +30,15 @@ class FileSearchDirect(private val excluder: GlobExcluder) : FileSearchStrategy 
                         val isHidden = file.getName().startsWith(".")
                         if (isHidden && !Settings.show_hidden_files_search) continue
 
-                        if (file.getName().contains(query, ignoreCase = true)) {
+                        if (
+                            query.isBlank() ||
+                                com.rk.search.FuzzyMatcher.matchPath(
+                                    query,
+                                    file
+                                        .getAbsolutePath()
+                                        .removePrefix(projectRoot.getAbsolutePath().trimEnd('/') + "/"),
+                                ) != null
+                        ) {
                             results.add(
                                 // Last modified and size do not matter here, as they're only used for indexing
                                 FileMeta(

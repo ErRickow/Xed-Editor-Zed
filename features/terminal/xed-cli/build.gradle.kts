@@ -12,6 +12,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild { cmake { cppFlags("") } }
+        ndk { abiFilters += listOf("armeabi-v7a") }
     }
 
     buildTypes {

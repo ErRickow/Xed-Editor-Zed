@@ -46,6 +46,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.rk.ai.acp.AcpAgentConfig
+import com.rk.ai.acp.AcpRegistry
 import com.rk.ai.api.AiExtensions
 import com.rk.ai.icons.Robot
 import com.rk.ai.provider.AiModelCatalog
@@ -73,10 +75,13 @@ fun AiSettingsScreen(modifier: Modifier = Modifier, onOpenMemory: () -> Unit = {
     var providerMenuOpen by remember { mutableStateOf(false) }
     var editingProvider by remember { mutableStateOf<CustomProviderSpec?>(null) }
     var deletingProvider by remember { mutableStateOf<CustomProviderSpec?>(null) }
+    var editingAcpAgent by remember { mutableStateOf<AcpAgentConfig?>(null) }
+    var acpRevision by remember { mutableStateOf(0) }
 
     val providers by AiExtensions.providers.collectAsState()
     val tools by AiExtensions.tools.collectAsState()
     val customProviders = CustomProviders.all()
+    val acpAgents = remember(acpRevision) { AcpRegistry.allAgents() }
     val provider = providers.firstOrNull { it.id == AiSettings.providerId } ?: providers.firstOrNull()
     val models = provider?.let { AiModelCatalog.modelsFor(it.id) }.orEmpty()
     val apiKey = provider?.let { AiSettings.apiKey(it.id) }.orEmpty()
@@ -163,6 +168,60 @@ fun AiSettingsScreen(modifier: Modifier = Modifier, onOpenMemory: () -> Unit = {
                     )
                 },
                 sideEffect = { editingProvider = CustomProviders.newSpec() },
+            )
+        }
+
+        PreferenceGroup(heading = "ACP Agents (Agent Client Protocol)") {
+            acpAgents.forEach { agent ->
+                val cmdPreview = (listOf(agent.command) + agent.args).joinToString(" ")
+                val runtimeTag = if (agent.runInUbuntu) "Ubuntu PRoot" else "Android"
+                SettingsItem(
+                    label = agent.name,
+                    description = "$cmdPreview · $runtimeTag",
+                    singleLineDescription = true,
+                    showSwitch = false,
+                    startWidget = { ProviderIcon(Robot) },
+                    endWidget =
+                        if (!agent.isBuiltinPreset) {
+                            {
+                                IconButton(
+                                    onClick = {
+                                        AcpRegistry.delete(agent.id)
+                                        if (AiSettings.activeAcpAgentId == agent.id) {
+                                            AiSettings.activeAcpAgentId = AcpRegistry.DEFAULT_AGENT_ID
+                                        }
+                                        acpRevision++
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = stringResource(strings.delete),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(end = 8.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                    sideEffect = { editingAcpAgent = agent },
+                )
+            }
+
+            SettingsItem(
+                label = "Add Custom ACP Agent",
+                description = "Configure an external coding agent binary or npx ACP server",
+                singleLineDescription = true,
+                showSwitch = false,
+                startWidget = {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp).size(24.dp),
+                    )
+                },
+                sideEffect = { editingAcpAgent = AcpRegistry.newCustomSpec() },
             )
         }
 
@@ -332,6 +391,122 @@ fun AiSettingsScreen(modifier: Modifier = Modifier, onOpenMemory: () -> Unit = {
             },
         )
     }
+
+    editingAcpAgent?.let { initial ->
+        AcpAgentDialog(
+            initial = initial,
+            onDismiss = { editingAcpAgent = null },
+            onSave = { updated ->
+                AcpRegistry.save(updated)
+                acpRevision++
+                editingAcpAgent = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun AcpAgentDialog(
+    initial: AcpAgentConfig,
+    onDismiss: () -> Unit,
+    onSave: (AcpAgentConfig) -> Unit,
+) {
+    var name by remember(initial.id) { mutableStateOf(initial.name) }
+    var command by remember(initial.id) { mutableStateOf(initial.command) }
+    var argsText by remember(initial.id) { mutableStateOf(initial.args.joinToString(" ")) }
+    var envText by
+        remember(initial.id) { mutableStateOf(initial.env.entries.joinToString("\n") { "${it.key}=${it.value}" }) }
+    var runInUbuntu by remember(initial.id) { mutableStateOf(initial.runInUbuntu) }
+    var showError by remember(initial.id) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial.isBuiltinPreset) initial.name else "ACP Agent Server") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Display name") },
+                )
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = command,
+                    onValueChange = { command = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = showError && command.isBlank(),
+                    label = { Text("Executable command") },
+                    placeholder = { Text("claude-code-acp") },
+                )
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = argsText,
+                    onValueChange = { argsText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Arguments (space-separated)") },
+                    placeholder = { Text("--experimental-acp") },
+                )
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = envText,
+                    onValueChange = { envText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Environment (KEY=VALUE per line)") },
+                    placeholder = { Text("ANTHROPIC_API_KEY=...") },
+                )
+                Spacer(Modifier.height(10.dp))
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Run inside Ubuntu (PRoot) sandbox",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = runInUbuntu, onCheckedChange = { runInUbuntu = it })
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val trimmedCommand = command.trim()
+                    if (trimmedCommand.isEmpty()) {
+                        showError = true
+                        return@TextButton
+                    }
+                    val parsedArgs = argsText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    val parsedEnv =
+                        envText
+                            .lines()
+                            .mapNotNull { line ->
+                                val idx = line.indexOf('=')
+                                if (idx <= 0) null else line.substring(0, idx).trim() to line.substring(idx + 1).trim()
+                            }
+                            .filter { it.first.isNotEmpty() }
+                            .toMap()
+                    onSave(
+                        initial.copy(
+                            name = name.trim().ifEmpty { trimmedCommand },
+                            command = trimmedCommand,
+                            args = parsedArgs,
+                            env = parsedEnv,
+                            runInUbuntu = runInUbuntu,
+                        )
+                    )
+                }
+            ) {
+                Text(stringResource(strings.apply))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(strings.cancel)) } },
+    )
 }
 
 /**

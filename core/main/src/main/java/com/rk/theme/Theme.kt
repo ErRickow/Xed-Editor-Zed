@@ -27,7 +27,7 @@ val LocalThemeHolder = staticCompositionLocalOf<ThemeHolder> { error("No ThemeHo
 fun XedTheme(
     darkTheme: Boolean = isDarkTheme(LocalContext.current),
     highContrastDarkTheme: Boolean = Settings.amoled,
-    dynamicColor: Boolean = Settings.monet,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     var themeHolder: ThemeHolder
@@ -45,7 +45,7 @@ fun XedTheme(
                 }
 
             // Use default theme
-            themeHolder = blueberry
+            themeHolder = zedOne
 
             baseColorScheme
         } else {
@@ -70,7 +70,12 @@ fun XedTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = rememberAppTypography(LocalContext.current),
-            shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(16.dp)),
+            shapes =
+                MaterialTheme.shapes.copy(
+                    extraSmall = RoundedCornerShape(6.dp),
+                    small = RoundedCornerShape(8.dp),
+                    medium = RoundedCornerShape(10.dp),
+                ),
         ) {
             Surface(color = MaterialTheme.colorScheme.background) { content() }
         }
@@ -88,30 +93,30 @@ fun harmonize(color: Long): Int {
 
 // Custom warning colors
 val ColorScheme.warningSurface: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(harmonize(0xFF633F00)) else Color(harmonize(0xFFFFDDB4))
+    @Composable get() = if (isSystemInDarkTheme()) Color(harmonize(0xFF4B3B1E)) else Color(harmonize(0xFFFFEFC7))
 
 val ColorScheme.onWarningSurface: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(harmonize(0xFFFFDDB4)) else Color(harmonize(0xFF633F00))
+    @Composable get() = if (isSystemInDarkTheme()) Color(harmonize(0xFFDEC184)) else Color(harmonize(0xFF6B5300))
 
 // Status colors
 val ColorScheme.greenStatus: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(harmonize(0xFFA6DA95)) else Color(harmonize(0xFF44842E))
+    @Composable get() = if (isSystemInDarkTheme()) Color(0xFFA1C181) else Color(0xFF669F59)
 
 val ColorScheme.yellowStatus: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(harmonize(0xFFFFE082)) else Color(harmonize(0xFFE6AC00))
+    @Composable get() = if (isSystemInDarkTheme()) Color(0xFFDEC184) else Color(0xFFA48819)
 
 // Git change colors
 val ColorScheme.gitAdded: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(harmonize(0xFF81C784)) else Color(harmonize(0xFF2E7D32))
+    @Composable get() = if (isSystemInDarkTheme()) Color(0xFF27A657) else Color(0xFF669F59)
 
 val ColorScheme.gitModified: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(harmonize(0xFF64B5F6)) else Color(harmonize(0xFF1565C0))
+    @Composable get() = if (isSystemInDarkTheme()) Color(0xFFD3B020) else Color(0xFFA48819)
 
 val ColorScheme.gitDeleted: Color
     get() = this.onSurface.copy(alpha = 0.6f)
 
 val ColorScheme.gitConflicted: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(harmonize(0xFFE57373)) else Color(harmonize(0xFFC62828))
+    @Composable get() = if (isSystemInDarkTheme()) Color(0xFFD07277) else Color(0xFFD36151)
 
 data class GitColorScheme(
     val added: Color,

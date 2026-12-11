@@ -19,6 +19,9 @@ android {
                 cppFlags("")
             }
         }
+        ndk {
+            abiFilters += listOf("armeabi-v7a")
+        }
     }
 
     buildTypes {
